@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>TacVisor</title>
+<link rel="stylesheet" href="lib/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-eye" viewBox="0 0 64 64"><path d="M6 32 Q32 8 58 32 Q32 56 6 32Z" fill="none" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="32" r="10" fill="currentColor"/><circle cx="32" cy="32" r="4" fill="#000"/><path d="M32 0v12M32 52v12M0 32h8M56 32h8" stroke="currentColor" stroke-width="3"/></symbol>
+    <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="13" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-cross" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 1v6M12 17v6M1 12h6M17 12h6" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 22s7-7.5 7-13a7 7 0 0 0-14 0c0 5.5 7 13 7 13z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="9" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.5 3.5a5 5 0 0 0-6 6.5L3 15.5 5.5 18l1 1 2 2 5.5-5.5a5 5 0 0 0 6.5-6l-3 3-3-1-1-3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2l1.6 2.6 3-.8.6 3 2.8 1.3-1.3 2.8 1.3 2.8-2.8 1.3-.6 3-3-.8L12 22l-1.6-2.6-3 .8-.6-3-2.8-1.3 1.3-2.8-1.3-2.8 2.8-1.3.6-3 3 .8z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sat" viewBox="0 0 24 24"><rect x="9" y="9" width="6" height="6" transform="rotate(45 12 12)" fill="currentColor"/><path d="M4 4l5 5M15 15l5 5" stroke="currentColor" stroke-width="3"/><path d="M2 8l6-6M16 22l6-6" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-ring" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="2.2 2.8"/></symbol>
+    <symbol id="i-bars" viewBox="0 0 24 24"><rect x="2" y="16" width="4" height="6" fill="currentColor"/><rect x="8" y="11" width="4" height="11" fill="currentColor"/><rect x="14" y="6" width="4" height="16" fill="currentColor"/><rect x="20" y="1" width="3" height="21" fill="currentColor"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M3 17a9 9 0 1 1 18 0" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 17l5-6" stroke="currentColor" stroke-width="2"/><path d="M5 9l1.5 1.2M12 6v2M19 9l-1.5 1.2" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="13" r="1.7" fill="currentColor"/><circle cx="15" cy="13" r="1.7" fill="currentColor"/><path d="M12 7V3M2 12v3M22 12v3" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="3" r="1.3" fill="currentColor"/></symbol>
+    <symbol id="i-mount" viewBox="0 0 24 24"><path d="M2 20l7-12 4 6 3-4 6 10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 10l6-3v10l-6-3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-full" viewBox="0 0 24 24"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-run" viewBox="0 0 24 24"><circle cx="14" cy="4" r="2.2" fill="currentColor"/><path d="M8 21l3-6 3 2v5M6 11l3-3h5l2 4 3 1M11 8l-2 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-ruler" viewBox="0 0 24 24"><path d="M2 7v10M22 7v10M2 12h20" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-frame" viewBox="0 0 24 24"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  </defs>
+</svg>
+
+<video id="video" playsinline muted autoplay></video>
+<canvas id="enh"></canvas>
+<canvas id="ar"></canvas>
+<div id="bezel"></div>
+
+<div id="hud">
+  <!-- Kopfzeile -->
+  <div id="brand">
+    <svg class="logo"><use href="#i-eye"/></svg>
+    <div><div class="title">TACVISOR</div><div class="sub">AR – SCAN – TRACK – NAV</div></div>
+  </div>
+
+  <nav id="tabs">
+    <button class="tab active" data-tab="visor"><svg><use href="#i-cam"/></svg><span>VISOR</span></button>
+    <button class="tab" data-tab="scan"><svg><use href="#i-layers"/></svg><span>SCAN</span></button>
+    <button class="tab" data-tab="track"><svg><use href="#i-cross"/></svg><span>TRACK</span></button>
+    <button class="tab" data-tab="map"><svg><use href="#i-pin"/></svg><span>MAP</span></button>
+    <button class="tab" data-tab="tools"><svg><use href="#i-wrench"/></svg><span>TOOLS</span></button>
+    <button class="tab" data-tab="settings"><svg><use href="#i-gear"/></svg><span>EINST.</span></button>
+  </nav>
+
+  <div id="battery"><span id="batPct">--%</span><div class="bat"><div id="batFill"></div></div></div>
+  <div id="topline"></div>
+
+  <!-- Statuspanel links -->
+  <div id="status" class="panel">
+    <div class="row"><svg><use href="#i-sat"/></svg><b>GPS:</b><span id="sGps">SUCHE</span></div>
+    <div class="row"><svg><use href="#i-ring"/></svg><b>GALILEO:</b><span id="sGal">—</span></div>
+    <div class="row"><svg><use href="#i-sat"/></svg><b>GLONASS:</b><span id="sGlo">—</span></div>
+    <div class="row"><svg><use href="#i-bars"/></svg><b>SIG.:</b><span id="sSig">—</span></div>
+    <div class="row"><svg><use href="#i-cross"/></svg><b>KOMPASS:</b><span id="sComp">—</span></div>
+    <div class="row"><svg><use href="#i-gauge"/></svg><b>IMU:</b><span id="sImu">—</span></div>
+    <div class="row"><svg><use href="#i-cam"/></svg><b>OPTIK:</b><span id="sOpt">START</span></div>
+    <div class="row"><svg><use href="#i-layers"/></svg><b>AR-LAYER:</b><span id="sAr">AKTIV ✓</span></div>
+    <div class="row"><svg><use href="#i-bot"/></svg><b>KI-AGENT:</b><span id="sAgent">START</span></div>
+  </div>
+
+  <!-- Position rechts oben -->
+  <div id="pos" class="panel">
+    <div class="row"><svg><use href="#i-pin"/></svg><b>POS:</b><span class="num"><span id="pLat">--.------° N</span><br><span id="pLon">--.------° E</span></span></div>
+    <div class="row"><svg><use href="#i-mount"/></svg><b>HÖHE:</b><span id="pAlt" class="num">--- m</span></div>
+    <div class="row"><svg><use href="#i-target"/></svg><b>GENAUIGKEIT:</b><span id="pAcc" class="num">± -- m</span><svg class="accbars" id="pBars"><use href="#i-bars"/></svg></div>
+  </div>
+
+  <!-- Aktionsknöpfe rechts -->
+  <div id="actions">
+    <button class="act" id="bPhoto"><svg><use href="#i-cam"/></svg><span>FOTO</span></button>
+    <button class="act" id="bVideo"><svg><use href="#i-video"/></svg><span>VIDEO</span></button>
+    <button class="act" id="bMarker"><svg><use href="#i-cross"/></svg><span>MARKER</span></button>
+    <button class="act" id="bWp"><svg><use href="#i-pin"/></svg><span>WEGPUNKT</span></button>
+    <button class="act" id="bOverlay"><svg><use href="#i-layers"/></svg><span>OVERLAY</span></button>
+    <button class="act sq" id="bFull"><svg><use href="#i-frame"/></svg></button>
+  </div>
+
+  <!-- Minikarte -->
+  <div id="mini" class="panel">
+    <div id="miniMap"></div>
+    <div id="miniInfo"></div>
+    <div id="miniNorth">N</div>
+    <div id="miniLive"><i></i>LIVE</div>
+    <div id="miniLayer">KARTE</div>
+    <div class="zoom"><button id="zIn">+</button><button id="zOut">−</button></div>
+    <div id="miniDist"><svg><use href="#i-pin"/></svg><span id="miniDistTxt">0.0 km</span></div>
+  </div>
+
+  <!-- Kompassband -->
+  <div id="compass"><canvas id="tape"></canvas><div id="headBox"><span id="headTxt">---° --</span></div><div class="tri"></div></div>
+
+  <!-- Fusszeile -->
+  <div id="foot">
+    <div class="pill" id="fMove"><svg><use href="#i-run"/></svg><b>BEWEGUNG:</b><span id="fMoveT">—</span></div>
+    <div class="pill" id="fTerrain"><svg><use href="#i-mount"/></svg><b>GELÄNDE:</b><span id="fTerrainT">—</span></div>
+    <div class="pill" id="fDist"><svg><use href="#i-ruler"/></svg><b>DISTANZMODUS:</b><span id="fDistT">AR</span></div>
+    <div class="pill" id="fDet"><svg><use href="#i-frame"/></svg><b>OBJEKT-ERKENNUNG:</b><span id="fDetT">LÄDT</span></div>
+    <div class="pill rec" id="fRec"><i></i><b>REC</b><span id="fRecT">00:00:00</span></div>
+  </div>
+
+  <!-- Agent-Meldung -->
+  <div id="agentMsg"></div>
+
+  <!-- Tab-Inhalte -->
+  <section id="pScan" class="sheet side hidden">
+    <h2>SCAN · ERKANNTE OBJEKTE <small id="scanFps"></small></h2>
+    <div id="scanList" class="list"></div>
+    <div class="hint">Objekt antippen = als Ziel erfassen</div>
+  </section>
+
+  <section id="pTrack" class="sheet hidden">
+    <h2>TRACK · GPS-AUFZEICHNUNG</h2>
+    <div class="grid2">
+      <div>
+        <div class="kv"><b>STATUS</b><span id="tStatus">AUS</span></div>
+        <div class="kv"><b>DAUER</b><span id="tDur">00:00:00</span></div>
+        <div class="kv"><b>DISTANZ</b><span id="tDist">0.00 km</span></div>
+        <div class="kv"><b>Ø TEMPO</b><span id="tSpeed">0.0 km/h</span></div>
+        <div class="kv"><b>AUFSTIEG / ABSTIEG</b><span id="tUpDown">0 / 0 m</span></div>
+        <div class="kv"><b>PUNKTE</b><span id="tPts">0</span></div>
+        <div class="btns">
+          <button id="tToggle" class="btn primary">TRACK STARTEN</button>
+          <button id="tGpx" class="btn">GPX EXPORT</button>
+          <button id="tClear" class="btn warn">LÖSCHEN</button>
+        </div>
+      </div>
+      <div>
+        <h3>WEGPUNKTE &amp; MARKER</h3>
+        <div id="wpList" class="list"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="pMap" class="sheet map hidden"><div id="bigMap"></div>
+    <div class="mapbar">
+      <button class="btn" id="mCenter">ZENTRIEREN</button>
+      <button class="btn" id="mLayer">KARTE: <span id="mLayerT"></span></button>
+      <button class="btn" id="mExt">EXTERNE KARTE</button>
+      <button class="btn" id="mGmaps">GOOGLE MAPS</button>
+      <button class="btn" id="mGearth">GOOGLE EARTH</button>
+      <button class="btn primary" id="mOffline">GEBIET OFFLINE SPEICHERN</button>
+    </div>
+    <div class="mapinfo" id="mInfo"></div>
+  </section>
+
+  <section id="pTools" class="sheet hidden">
+    <h2>TOOLS · KI-AGENT</h2>
+    <div class="grid2">
+      <div>
+        <h3>AGENT-PROTOKOLL</h3>
+        <div id="agentLog" class="list log"></div>
+      </div>
+      <div>
+        <div class="btns col">
+          <button id="oReport" class="btn primary">AGENT-LAGEBERICHT</button>
+          <button id="oTorch" class="btn">LICHT EIN/AUS</button>
+          <button id="oCopy" class="btn">KOORDINATEN KOPIEREN</button>
+          <button id="oReload" class="btn">OBERFLÄCHE NEU STARTEN</button>
+          <button id="oExit" class="btn warn">APP BEENDEN</button>
+        </div>
+        <div class="kv"><b>ZOOM</b><input type="range" id="oZoom" min="1" max="1" step="0.1" value="1"></div>
+        <div class="kv"><b>NEIGUNG / ROLL</b><span id="oTilt">0° / 0°</span></div>
+        <div class="kv"><b>LUFTDRUCK</b><span id="oHpa">— hPa</span></div>
+        <div class="kv"><b>AKKU-TEMP.</b><span id="oTemp">— °C</span></div>
+        <div class="kv"><b>KI-ERKENNUNG</b><span id="oDet">—</span></div>
+        <div class="kv"><b>FOKUS / SCHÄRFE</b><span id="oFocus">—</span></div>
+        <div class="kv"><b>GPS-QUELLE</b><span id="oGps">—</span></div>
+        <div class="kv"><b>OFFLINE-KARTEN</b><span id="oTiles">— MB</span></div>
+        <div class="btns"><button id="oTilesClear" class="btn small warn">KARTEN-SPEICHER LEEREN</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="pSet" class="sheet hidden">
+    <h2>EINSTELLUNGEN</h2>
+    <div class="grid2">
+      <div>
+        <label class="set"><span>Sprachausgabe Agent</span><input type="checkbox" data-set="speech"></label>
+        <label class="set"><span>Objekt-Erkennung (KI)</span><input type="checkbox" data-set="detect"></label>
+        <label class="set"><span>Ziel automatisch erfassen</span><input type="checkbox" data-set="autoLock"></label>
+        <label class="set"><span>Vibration bei Zielerfassung</span><input type="checkbox" data-set="haptic"></label>
+        <label class="set"><span>Foto mit HUD-Einblendung</span><input type="checkbox" data-set="photoHud"></label>
+        <label class="set"><span>Kompass: geografisch Nord</span><input type="checkbox" data-set="trueNorth"></label>
+        <label class="set"><span>Autofokus auf Ziel</span><input type="checkbox" data-set="focusTarget"></label>
+        <label class="set"><span>Ziel digital nachschärfen</span><input type="checkbox" data-set="sharpen"></label>
+        <label class="set"><span>Hintergrund abdunkeln</span><input type="checkbox" data-set="dimBg"></label>
+        <label class="set"><span>Minikarte dreht mit</span><input type="checkbox" data-set="mapRotate"></label>
+      </div>
+      <div>
+        <label class="set"><span>Kamera-Auflösung</span><select data-set="res"><option value="4k">4K</option><option value="1080">1080p</option><option value="720">720p</option></select></label>
+        <label class="set"><span>Erkennungsrate</span><select data-set="rate"><option value="15">15 /s</option><option value="10">10 /s</option><option value="5">5 /s</option><option value="2">2 /s</option></select></label>
+        <label class="set"><span>Erkennungs-Schwelle</span><select data-set="thresh"><option value="0.35">niedrig</option><option value="0.45">mittel</option><option value="0.6">hoch</option></select></label>
+        <label class="set"><span>Kartenquelle</span><select data-set="mapLayer"><option value="google_live">Google Maps LIVE</option><option value="swisstopo">swisstopo Karte</option><option value="swissimage">swisstopo Luftbild</option><option value="google_sat">Google Satellit</option><option value="google_map">Google Karte</option><option value="google_terrain">Google Gelände</option><option value="otm">OpenTopoMap</option><option value="osm">OpenStreetMap</option></select></label>
+        <label class="set"><span>KI-Modell</span><select data-set="model"><option value="auto">Auto (Agent wählt)</option><option value="lite2">Genau (Lite2)</option><option value="lite0">Schnell (Lite0)</option></select></label>
+        <label class="set"><span>Karte grün einfärben</span><input type="checkbox" data-set="mapTint"></label>
+        <label class="set"><span>Google API-Schlüssel</span><input type="password" data-set="googleKey" placeholder="optional (Map Tiles API)" autocomplete="off"></label>
+        <div class="privacy">Datenschutz: keine Gesichtserkennung, keine Identifizierung von Personen. Erkannt werden nur Objektarten (Person, Tier, Fahrzeug). Alle Analysen laufen auf dem Gerät.</div>
+        <div class="about" id="about">TacVisor</div>
+      </div>
+    </div>
+  </section>
+
+  <div id="splash"><svg class="logo"><use href="#i-eye"/></svg><div>TACVISOR</div><small id="splashT">INITIALISIERE …</small></div>
+</div>
+
+<script src="lib/leaflet.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

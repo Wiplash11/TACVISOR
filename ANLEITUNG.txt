@@ -1,0 +1,29 @@
+TacVisor 1.4 – APK über GitHub bauen
+=====================================
+
+DEIN BESTEHENDES REPO (github.com/Wiplash11/TACVISOR) AKTUALISIEREN
+-------------------------------------------------------------------
+1. Im Repo auf "Add file" -> "Upload files".
+2. Den GANZEN Inhalt dieses Ordners hineinziehen (Strg+A im Ordner, dann ziehen).
+   Wichtig: der Ordner ".github" muss mit dabei sein.
+   Vorhandene Dateien werden dabei automatisch ersetzt.
+3. Unten "Commit changes" klicken.
+4. Der Build startet von selbst (Tab "Actions", Dauer ca. 3-6 Minuten).
+
+Falls der Ordner ".github" beim Hineinziehen fehlt:
+   Datei ".github/workflows/android.yml" im Repo öffnen -> Stift-Symbol ->
+   gesamten Inhalt ersetzen durch den Inhalt der Datei android.yml aus diesem Paket
+   -> "Commit changes".
+
+APK AUFS HANDY
+--------------
+1. Am Handy öffnen: https://github.com/Wiplash11/TACVISOR/releases
+2. Neuesten "TacVisor Build" -> TacVisor.apk antippen -> herunterladen.
+3. Download öffnen -> "Installation aus unbekannten Quellen" für den Browser erlauben -> Installieren.
+4. Play-Protect-Hinweis: "Weitere Details" -> "Trotzdem installieren".
+5. App öffnen -> Kamera, Standort und Benachrichtigungen erlauben.
+
+WENN DER BUILD ROT WIRD
+-----------------------
+Actions -> roten Lauf anklicken -> "build" -> Schritt mit rotem X aufklappen
+-> Screenshot der letzten Zeilen an Claude schicken.

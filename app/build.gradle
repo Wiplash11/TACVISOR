@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'ch.tacvisor.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'ch.tacvisor.app'
+        minSdk 26
+        targetSdk 35
+        versionCode 14
+        versionName '1.4'
+    }
+
+    // Fester Schlüssel: jede neue APK lässt sich über die alte installieren.
+    signingConfigs {
+        fixed {
+            storeFile file('tacvisor.keystore')
+            storePassword 'tacvisor2026'
+            keyAlias 'tacvisor'
+            keyPassword 'tacvisor2026'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.fixed
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.fixed
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    androidResources {
+        // Modell und WASM nicht komprimieren (schneller laden)
+        noCompress 'tflite', 'wasm'
+    }
+}
