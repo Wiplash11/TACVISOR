@@ -1,0 +1,104 @@
+# TacVisor – baut die Android-APK automatisch und veröffentlicht sie unter "Releases".
+# Startet bei jedem Hochladen (alle Branches) oder von Hand: Actions → Android APK → Run workflow.
+
+name: Android APK
+
+on:
+  push:
+    branches: [ '**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v6
+
+      - name: Projekt entpacken (falls als TacVisor-src.zip hochgeladen)
+        run: |
+          if [ -f TacVisor-src.zip ]; then
+            unzip -o -q TacVisor-src.zip -d .
+            echo "TacVisor-src.zip entpackt"
+          fi
+          for f in settings.gradle build.gradle gradlew gradle/wrapper/gradle-wrapper.jar app/build.gradle app/src/main/AndroidManifest.xml; do
+            test -f "$f" || { echo "::error::Datei fehlt im Repository: $f"; exit 1; }
+          done
+          echo "Projektdateien vollständig"
+
+      - name: Java 17 einrichten
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Android-SDK prüfen (auf GitHub vorinstalliert)
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          test -d "$SDK" || { echo "::error::Android-SDK nicht gefunden"; exit 1; }
+          echo "sdk.dir=$SDK" > local.properties
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SM" ]; then
+            yes | "$SM" --licenses > /dev/null 2>&1 || true
+            "$SM" --install "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || true
+          fi
+          ls "$SDK/platforms" | tr '\n' ' '; echo
+          ls "$SDK/build-tools" | tr '\n' ' '; echo
+
+      - name: KI-Modelle laden (Objekterkennung + Tierart)
+        run: |
+          mkdir -p app/src/main/assets/web/models
+          cd app/src/main/assets/web/models
+          B=https://storage.googleapis.com/mediapipe-models
+          curl -fsSL --retry 3 -o efficientdet_lite2.tflite $B/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite || echo "::warning::Lite2-Modell nicht geladen"
+          curl -fsSL --retry 3 -o efficientdet_lite0.tflite $B/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite || echo "::warning::Lite0-Modell nicht geladen"
+          curl -fsSL --retry 3 -o animal_classifier.tflite $B/image_classifier/efficientnet_lite0/float32/1/efficientnet_lite0.tflite || echo "::warning::Tierart-Modell nicht geladen"
+          find . -name '*.tflite' -size -10k -delete || true
+          ls -la
+
+      - name: APK bauen
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk TacVisor.apk
+
+      - name: APK prüfen (Signatur + Inhalt)
+        run: |
+          BT="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
+          echo "Build-Tools: $BT"
+          "$BT/apksigner" verify --print-certs TacVisor.apk
+          "$BT/aapt2" dump badging TacVisor.apk > badging.txt || true
+          head -n 5 badging.txt
+          ls -la TacVisor.apk
+
+      - name: APK als Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: TacVisor-apk
+          path: TacVisor.apk
+          if-no-files-found: error
+
+      - name: APK als Release veröffentlichen (direkt am Handy ladbar)
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: TacVisor Build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: TacVisor.apk
+
+      - name: Download-Link
+        run: |
+          echo "### ✅ APK fertig" >> "$GITHUB_STEP_SUMMARY"
+          echo "Am Handy öffnen: https://github.com/${{ github.repository }}/releases/tag/build-${{ github.run_number }}" >> "$GITHUB_STEP_SUMMARY"
