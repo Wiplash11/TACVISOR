@@ -31,7 +31,7 @@ export class Agent {
     this.log.unshift(e);
     if (this.log.length > 200) this.log.length = 200;
     this.app.onAgentNote(e);
-    if (speak && this.app.settings.speech) { try { N.speak(text.replace(/–/g, ',').replace(/±/g, 'plus minus ')); } catch (x) {} }
+    // Keine Sprachausgabe: der KI-Agent arbeitet still.
   }
 
   status() {
