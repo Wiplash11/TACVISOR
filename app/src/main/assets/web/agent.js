@@ -161,25 +161,15 @@ export class Agent {
       }
     }
 
-    // ---------- Schärfe-Wächter: Unschärfe erkennen und automatisch neu scharfstellen
-    const sh = a.sharp, cs = a.cam;
-    if (sh && cs.state === 'live') {
-      const now = performance.now();
-      if (sh.state === 'UNSCHARF' && sh.blurSince && now - sh.blurSince > 700 && this.can('refocus', 2500)) {
-        a.refocus();
-        this.refocusN = (this.refocusN || 0) + 1;
-        if (this.can('refocusNote', 20000)) this.note('info', 'Unschärfe erkannt – Kamera neu scharfgestellt');
-        sh.blurSince = now;   // nächster Versuch frühestens nach Ablauf der Sperre
-      }
-      if (sh.state === 'SCHARF') this.refocusN = 0;
-    }
+    // ---------- Auflösung: UHD halten (das Scharfstellen selbst macht focus.js nach jeder Messung)
+    if (c.state === 'live' && this.can('res', 2000)) a.ensureResolution().then(m => { if (m) this.note('info', m); });
 
     // ---------- Bildaufbereitung (Schärfe) & Bildrate
     if (a.enh && a.enh.lost && this.can('enhlost', 30000)) this.note('warn', 'GPU-Bildaufbereitung unterbrochen – Originalbild aktiv');
     if (a.enhOn && a.perf.fps < 18 && this.uptime > 15000) {
       if (!this.slowSince) this.slowSince = Date.now();
-      else if (Date.now() - this.slowSince > 5000 && !this.enhReduced) {
-        this.enhReduced = true;
+      else if (Date.now() - this.slowSince > 5000) {
+        this.slowSince = 0;
         a.reduceEnhance();
         this.note('info', 'Bildaufbereitung reduziert – Anzeige bleibt flüssig');
       }
@@ -212,6 +202,10 @@ export class Agent {
       this.log.length = Math.min(this.log.length, 30);
       this.note('warn', 'Arbeitsspeicher knapp – Puffer bereinigt');
     }
+  }
+
+  onRefocus() {
+    if (this.can('refocusNote', 20000)) this.note('info', 'Unschärfe erkannt – Kamera neu scharfgestellt');
   }
 
   report() {

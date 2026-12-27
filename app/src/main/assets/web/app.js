@@ -6,6 +6,7 @@ import { MapView, LAYERS, tileUrls } from './map.js';
 import { Enhancer } from './enhance.js';
 import { GoogleLive } from './gmap.js';
 import { Sharpness } from './sharp.js';
+import { FocusAgent } from './focus.js';
 
 const $ = (id) => document.getElementById(id);
 const D2R = Math.PI / 180, R2D = 180 / Math.PI;
@@ -28,11 +29,12 @@ let activeWpId = load('tv.activeWp', null);
 // ------------------------------------------------------------------ Zustand
 const video = $('video'), ar = $('ar'), actx = ar.getContext('2d');
 const enhCv = $('enh');
-let enh = null, enhOn = false, enhScale = 1;
-const sharp = new Sharpness();   // Schärfe-Wächter (vom KI-Agenten genutzt)
+let enh = null, enhOn = false, enhMax = 3840;   // enhMax: grösste Breite der Bildaufbereitung (0 = aus)
+const sharp = new Sharpness();   // Schärfe-Messung
 const perf = { fps: 60, frames: 0, t: performance.now(), slowSince: 0 };
 const focus = { supported: null, lastAt: 0, lastX: -1, lastY: -1, tid: null, state: 'AUTO', tap: null };
 const tape = $('tape'), tctx = tape.getContext('2d');
+const af = new FocusAgent({ track: () => cam.state === 'live' ? cam.track : null, caps: () => cam.caps || {}, sharp, busy: () => rec.on });
 let S = 1, W = 1280, H = 720, dpr = 1;
 let ns = {};
 let info = nativeInfo();
@@ -55,8 +57,9 @@ const app = {
   onAgentNote, perf, focus,
   get enh() { return enh; }, get enhOn() { return enhOn; },
   sharp,
-  refocus() { return refocus(); },
-  reduceEnhance() { enhScale = 0.6; const ew = Math.min(Math.round(innerWidth * dpr * enhScale), Math.round(1920 * enhScale)); enhCv.width = ew; enhCv.height = Math.round(ew * innerHeight / innerWidth); },
+  af, ensureResolution,
+  // Zu langsam: erst Full HD, dann Nachschärfung ganz aus – das Originalbild bleibt in voller Auflösung
+  reduceEnhance() { if (enhMax > 1920) enhMax = 1920; else enhMax = 0; sizeEnh(); },
   get contacts() { return contacts; }, get lage() { return lage; },
   checkMap() { return checkMap(); },
   useFastModel() { det.close(); return initDetector(false, 'lite0'); },
@@ -74,14 +77,19 @@ function layout() {
   hud.style.setProperty('--W', W + 'px');
   hud.style.width = W + 'px'; hud.style.height = H + 'px';
   ar.width = Math.round(innerWidth * dpr); ar.height = Math.round(innerHeight * dpr);
-  const ew = Math.min(Math.round(innerWidth * dpr * enhScale), Math.round(1920 * enhScale));
-  enhCv.width = ew; enhCv.height = Math.round(ew * innerHeight / innerWidth);
+  sizeEnh();
   const r = $('compass').getBoundingClientRect();
   tape.width = Math.round(r.width * dpr); tape.height = Math.round(r.height * dpr);
   uiRects = ['syslog', 'status', 'assess', 'mini', 'pos', 'actions', 'compass', 'ticker', 'brand', 'tabs'].map(id => $(id) && $(id).getBoundingClientRect())
     .filter(b => b && b.width > 0).map(b => ({ x: b.left - 4, y: b.top - 4, w: b.width + 8, h: b.height + 8 }));
 }
 let uiRects = [];
+// Kamerabild in echten Bildschirm-Pixeln zeichnen, sonst geht die UHD-Auflösung wieder verloren
+function sizeEnh() {
+  if (!enhMax) return;
+  const w = Math.min(Math.round(innerWidth * (window.devicePixelRatio || 1)), enhMax), h = Math.round(w * innerHeight / innerWidth);
+  if (enhCv.width !== w || enhCv.height !== h) { enhCv.width = w; enhCv.height = h; }
+}
 addEventListener('resize', () => { layout(); miniMap.refresh(); bigMap.refresh(); });
 
 // ------------------------------------------------------------------ Hilfen
@@ -148,70 +156,33 @@ function updateTrail() {
   if (Date.now() - trailSaved > 30000) { trailSaved = Date.now(); save('tv.trail', { t: Date.now(), p: trail.slice(-1500) }); }
 }
 
-// ---- Neu scharfstellen (vom KI-Agenten bei Unschärfe, nach Zoom, vor dem Foto)
-async function refocus() {
-  if (!cam.track || cam.state !== 'live') return false;
-  const fm = (cam.caps && cam.caps.focusMode) || [];
-  try {
-    if (target && focus.supported !== false) {
-      const r = target.box;
-      focus.lastAt = performance.now();
-      await focusAt((r.x + r.w / 2) / (video.videoWidth || 1), (r.y + r.h * 0.3) / (video.videoHeight || 1), true);
-    } else if (fm.includes('single-shot')) await cam.track.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] });
-    else if (fm.includes('manual') && fm.includes('continuous')) {
-      // Manche Kameras starten den Fokuslauf nur nach einem Moduswechsel neu
-      await cam.track.applyConstraints({ advanced: [{ focusMode: 'manual' }] });
-    }
-  } catch (x) {}
-  setTimeout(() => { if (cam.track && fm.includes('continuous')) cam.track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}); }, 900);
-  return true;
-}
 // Wartet kurz, bis das Bild scharf ist (für Fotos); höchstens maxMs
 async function waitSharp(maxMs) {
-  const t0 = performance.now();
-  if (sharp.state === 'UNSCHARF' || sharp.state === 'WEICH') refocus();
-  while (performance.now() - t0 < maxMs) {
-    if (sharp.state === 'SCHARF' || sharp.state === 'DUNKEL') return true;
-    await new Promise(r => setTimeout(r, 60));
-  }
-  return sharp.state === 'SCHARF';
+  const t0 = performance.now(), done = () => !af.active && sharp.state !== 'UNSCHARF' && sharp.state !== 'BEWEGUNG';
+  if (sharp.state === 'UNSCHARF' && !af.active) af.refocus();
+  while (!done() && performance.now() - t0 < maxMs) await new Promise(r => setTimeout(r, 60));
+  return done();
 }
 
-// ---- Fokus auf Ziel (Autofokus- und Belichtungspunkt der Kamera)
-async function focusAt(xn, yn, single) {
-  if (!cam.track || !settings.focusTarget) return;
-  const caps = cam.caps || {};
-  const c = { pointsOfInterest: [{ x: Math.min(.98, Math.max(.02, xn)), y: Math.min(.98, Math.max(.02, yn)) }] };
-  if (caps.focusMode) {
-    if (single && caps.focusMode.includes('single-shot')) c.focusMode = 'single-shot';
-    else if (caps.focusMode.includes('continuous')) c.focusMode = 'continuous';
-  }
-  if (caps.exposureMode && caps.exposureMode.includes('continuous')) c.exposureMode = 'continuous';
-  try {
-    await cam.track.applyConstraints({ advanced: [c] });
-    const st = cam.track.getSettings ? cam.track.getSettings() : {};
-    const ok = Array.isArray(st.pointsOfInterest) && st.pointsOfInterest.length > 0;
-    if (focus.supported === null && !ok) agent.note('info', 'Kamera meldet keinen Fokuspunkt – Dauerautofokus + Nachschärfung aktiv');
-    focus.supported = ok;
-    focus.state = ok ? 'ZIEL' : 'DAUER-AF';
-    focus.lastX = xn; focus.lastY = yn;
-  } catch (e) {
-    if (focus.supported !== false) agent.note('info', 'Fokuspunkt nicht steuerbar – Dauerautofokus + Nachschärfung aktiv');
-    focus.supported = false; focus.state = 'DAUER-AF';
-  }
+// ---- Fokuspunkt (Autofokus und Belichtung) dem nächsten Kontakt nachführen
+const TAP_HOLD = 8000;      // so lange hat ein angetippter Punkt Vorrang
+async function focusAt(xn, yn, state) {
+  focus.lastX = xn; focus.lastY = yn;
+  const ok = await af.point(xn, yn);
+  focus.state = ok ? state : 'DAUER-AF';
 }
 function updateFocus(now) {
-  if (!settings.focusTarget || !cam.track || cam.state !== 'live' || focus.supported === false) return;
-  if (!target || target.lost || !video.videoWidth) {
-    if (focus.state === 'ZIEL' && now - focus.lastAt > 3000 && !(focus.tap && now - focus.tap.t < 8000)) { focus.lastAt = now; focus.tid = null; focus.state = 'AUTO'; focusAt(0.5, 0.5, false); }
+  if (!settings.focusTarget || !cam.track || cam.state !== 'live' || af.active || af.hold || !video.videoWidth) return;
+  if (focus.tap && now - focus.tap.t < TAP_HOLD) return;
+  if (!target || target.lost) {
+    if (focus.state !== 'AUTO' && now - focus.lastAt > 3000) { focus.lastAt = now; focus.tid = null; focusAt(0.5, 0.5, 'AUTO'); }
     return;
   }
   const b = target.box, xn = (b.x + b.w / 2) / video.videoWidth, yn = (b.y + b.h * 0.3) / video.videoHeight; // Oberkörper/Gesicht
-  const isNew = focus.tid !== target.id;
   const moved = Math.hypot(xn - focus.lastX, yn - focus.lastY) > 0.05;
-  if (isNew || (moved && now - focus.lastAt > 600) || now - focus.lastAt > 3500) {
+  if (focus.tid !== target.id || (moved && now - focus.lastAt > 600)) {
     focus.lastAt = now; focus.tid = target.id;
-    focusAt(xn, yn, isNew);
+    focusAt(xn, yn, 'ZIEL');
   }
 }
 function activeWp() { return points.find(p => p.id === activeWpId) || null; }
@@ -229,6 +200,32 @@ function stopCamera() {
   try { cam.stream && cam.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
   cam.stream = null; cam.track = null; torchOn = false;
   if (cam.state !== 'noperm') cam.state = 'off';
+}
+// Tatsächlich gelieferte Auflösung (nicht die gewünschte)
+function readResolution() {
+  const st = cam.track && cam.track.getSettings ? cam.track.getSettings() : {};
+  cam.w = video.videoWidth || st.width || 0; cam.h = video.videoHeight || st.height || 0;
+  const h = Math.min(cam.w, cam.h);
+  cam.label = h >= 2000 ? '4K' : h >= 1400 ? '1440p' : h >= 1000 ? '1080p' : h >= 700 ? '720p' : h ? h + 'p' : 'LIVE';
+}
+// Vom KI-Agenten laufend aufgerufen: liefert die Kamera weniger als UHD, obwohl sie mehr kann,
+// wird die Auflösung nachgefordert. Meldet einmal still, was wirklich ankommt.
+async function ensureResolution() {
+  if (cam.state !== 'live' || !cam.track || rec.on || cam.resBusy) return '';
+  readResolution();
+  const c = cam.caps || {}, r = agent.eco ? '1080' : settings.res;
+  if (r !== '4k' || !cam.w) return '';
+  const tw = Math.min((c.width && c.width.max) || 3840, 3840), th = Math.min((c.height && c.height.max) || 2160, 2160);
+  if (cam.w * cam.h < tw * th * 0.9 && cam.resTries < 2) {
+    cam.resTries++; cam.resBusy = true;
+    try { await cam.track.applyConstraints({ width: { ideal: tw }, height: { ideal: th }, frameRate: { ideal: 30 } }); } catch (e) {}
+    cam.resBusy = false;
+    return '';
+  }
+  const size = `${cam.w}×${cam.h}`;
+  if (cam.resNoted === size) return '';
+  cam.resNoted = size;
+  return Math.min(cam.w, cam.h) >= 2000 ? `Kamera liefert UHD (${size})` : `Kamera liefert ${size} – mehr gibt dieses Gerät nicht frei`;
 }
 async function startCamera() {
   if (cam.starting) return;
@@ -253,33 +250,23 @@ async function startCamera() {
   try {
     const caps = cam.track.getCapabilities ? cam.track.getCapabilities() : {};
     cam.caps = caps;
-    focus.lastX = -1; focus.tid = null;
+    focus.lastX = -1; focus.tid = null; focus.tap = null; focus.state = 'AUTO';
     // Dauerhaft scharf: Autofokus, Belichtung und Weissabgleich laufend automatisch
     const adv = {};
     if (caps.focusMode && caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
     if (caps.exposureMode && caps.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
     if (caps.whiteBalanceMode && caps.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
     if (Object.keys(adv).length) await cam.track.applyConstraints({ advanced: [adv] });
-    // Höchste Auflösung, die die Kamera hergibt (Obergrenze 4K/UHD, damit es flüssig bleibt)
-    if (r === '4k' && caps.width && caps.height) {
-      const st0 = cam.track.getSettings ? cam.track.getSettings() : {};
-      const tw = Math.min(caps.width.max || 0, 3840), th = Math.min(caps.height.max || 0, 2160);
-      if (tw && th && (st0.width || 0) * (st0.height || 0) < tw * th * 0.9) {
-        try { await cam.track.applyConstraints({ width: { ideal: tw }, height: { ideal: th }, frameRate: { ideal: 30 } }); } catch (x) {}
-      }
-    }
     const z = $('oZoom');
     if (caps.zoom) { z.min = caps.zoom.min; z.max = caps.zoom.max; z.step = caps.zoom.step || 0.1; z.value = caps.zoom.min; cam.minZoom = caps.zoom.min || 1; }
     else { z.min = 1; z.max = 1; }
     zoomFactor = 1;
   } catch (e) {}
-  const st = cam.track.getSettings ? cam.track.getSettings() : {};
-  const h = Math.min(st.width || video.videoWidth || 0, st.height || video.videoHeight || 0);
-  cam.label = h >= 2000 ? '4K' : h >= 1400 ? '1440p' : h >= 1000 ? '1080p' : h >= 700 ? '720p' : h ? h + 'p' : 'LIVE';
-  cam.w = st.width || video.videoWidth; cam.h = st.height || video.videoHeight;
   try { cam.imageCapture = typeof ImageCapture !== 'undefined' ? new ImageCapture(cam.track) : null; } catch (e) { cam.imageCapture = null; }
   cam.state = 'live';
-  sharp.reset();
+  cam.resTries = 0; cam.resNoted = '';
+  readResolution();
+  af.reset();
   cam.lastFrameAt = performance.now();
   cam.starting = false;
   hideSplash();
@@ -437,7 +424,10 @@ ar.addEventListener('pointerdown', (e) => {
   const m = vmap(), now = performance.now();
   const vx = (e.clientX - m.ox) / m.s, vy = (e.clientY - m.oy) / m.s;
   focus.tap = { x: e.clientX, y: e.clientY, t: now };
-  if (vx >= 0 && vy >= 0 && vx <= m.vw && vy <= m.vh) { focus.lastAt = now; focusAt(vx / m.vw, vy / m.vh, true); }
+  if (vx >= 0 && vy >= 0 && vx <= m.vw && vy <= m.vh) {
+    focus.lastAt = now; focus.lastX = vx / m.vw; focus.lastY = vy / m.vh; focus.tid = null; focus.state = 'PUNKT';
+    af.refocus({ x: focus.lastX, y: focus.lastY, fine: true });
+  }
 });
 
 // ------------------------------------------------------------------ AR-Zeichnung
@@ -926,7 +916,7 @@ function renderTools() {
   setTxt($('oTilt'), `${(ns.pitch || 0).toFixed(1)}° / ${rollDeg().toFixed(1)}°`);
   setTxt($('oHpa'), ns.hpa ? ns.hpa.toFixed(1) + ' hPa' : '— hPa');
   setTxt($('oTemp'), ns.bTemp ? ns.bTemp.toFixed(1) + ' °C' : '— °C');
-  setTxt($('oFocus'), (settings.focusTarget ? (focus.state === 'ZIEL' ? 'AF auf Ziel' : focus.state === 'DAUER-AF' ? 'Dauer-AF' : 'Auto') : 'aus') + (enhOn ? ' · GPU-Schärfe' : ''));
+  setTxt($('oFocus'), (settings.focusTarget ? (af.hold ? 'Feinfokus' : focus.state === 'ZIEL' ? 'AF auf Ziel' : focus.state === 'PUNKT' ? 'AF auf Punkt' : 'Dauer-AF') : 'aus') + (enhOn ? ' · GPU-Schärfe' : ''));
   setTxt($('oGps'), hasFix() ? `${(ns.prov || '?').toUpperCase()} · ${ns.satUsed || 0}/${ns.satTotal || 0} Sat. · ±${(ns.acc || 0).toFixed(1)} m` : 'kein Fix');
   if (!renderTools._t || Date.now() - renderTools._t > 5000) { renderTools._t = Date.now(); try { setTxt($('oTiles'), N.tileCacheMb() + ' MB'); } catch (e) {} }
   setTxt($('oDet'), det.status === 'AKTIV' ? `${det.delegate} · ${det.fps.toFixed(1)} B/s · ${Math.round(det.avgMs)} ms` : det.status + (det.error ? ' – ' + det.error : ''));
@@ -1251,7 +1241,7 @@ $('oZoom').oninput = async (e) => {
   try { await cam.track.applyConstraints({ advanced: [{ zoom: v }] }); zoomFactor = v / (cam.minZoom || 1); } catch (x) {}
   // nach dem Zoomen neu scharfstellen
   clearTimeout(zoomAF);
-  zoomAF = setTimeout(() => { sharp.reset(); refocus(); }, 250);
+  zoomAF = setTimeout(() => { sharp.reset(); af.refocus(); }, 250);
 };
 $('oCopy').onclick = () => {
   if (ns.lat == null) return;
@@ -1338,9 +1328,9 @@ function frame(now) {
     else if (now - det.lastResultAt > 1500 && det.status === 'AKTIV') updateTargets(now);
   }
   updateFocus(now);
-  if (cam.state === 'live') sharp.measure(video, target ? target.box : null, now);
+  if (cam.state === 'live' && sharp.measure(video, now, af.active ? 60 : 220) && af.tick(now)) agent.onRefocus();
   // Optik-Aufbereitung (GPU): Ziel schärfen, Hintergrund abdunkeln
-  const wantEnh = (settings.sharpen || settings.dimBg) && cam.state === 'live' && enh && enh.ok;
+  const wantEnh = (settings.sharpen || settings.dimBg) && cam.state === 'live' && enh && enh.ok && enhMax > 0;
   if (wantEnh) {
     const rois = [];
     if (target) rois.push(target.box);
@@ -1383,4 +1373,4 @@ startCamera();
 if (settings.detect) initDetector(false);
 setTimeout(hideSplash, 3500);
 requestAnimationFrame(frame);
-window.__tv = () => ({ sharp: [sharp.state, sharp.score, +sharp.motion.toFixed(1)], trailN: trail.length, trailEnd: trail[trail.length - 1], trailStart: trail[0], pos: posNow(), mapC: miniMap.ok && miniMap.map.getCenter(), mapZ: miniMap.ok && miniMap.map.getZoom(), lage: lage.text, contacts: contacts.map(c => [groupOf(c.cls), dispLabel(c), c.dist && +c.dist.toFixed(1), c.move]), nearest: target && dispLabel(target), species: species.status, det: det.status, delegate: det.delegate, model: det.model, err: det.error, fps: det.fps, ms: det.avgMs, res: det.results.map(r => [r.cls, +r.score.toFixed(2), Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]) });
+window.__tv = () => ({ sharp: [sharp.state, sharp.score, +sharp.motion.toFixed(1)], edge: +sharp.edge.toFixed(3), cam: [cam.w, cam.h, cam.label], enhSize: [enhCv.width, enhCv.height], af: Object.assign({ active: af.active, hold: af.hold, tries: af.tries, focus: focus.state }, af.stats), trailN: trail.length, trailEnd: trail[trail.length - 1], trailStart: trail[0], pos: posNow(), mapC: miniMap.ok && miniMap.map.getCenter(), mapZ: miniMap.ok && miniMap.map.getZoom(), lage: lage.text, contacts: contacts.map(c => [groupOf(c.cls), dispLabel(c), c.dist && +c.dist.toFixed(1), c.move]), nearest: target && dispLabel(target), species: species.status, det: det.status, delegate: det.delegate, model: det.model, err: det.error, fps: det.fps, ms: det.avgMs, res: det.results.map(r => [r.cls, +r.score.toFixed(2), Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]) });
