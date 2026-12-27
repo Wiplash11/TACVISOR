@@ -193,3 +193,148 @@ body.tab-map #status,body.tab-map #pos,body.tab-map #mini{visibility:hidden}
 .glive.tint iframe{filter:saturate(.75) sepia(.25) hue-rotate(50deg) contrast(1.1) brightness(.95)}
 .glive .garrow{position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px 0 0 -17px;z-index:2}
 .glive.inter{left:0;top:0;width:100%;height:100%;pointer-events:auto;z-index:500;border-radius:10px;overflow:hidden}
+
+/* =====================================================================
+   THEMA TACVIS – kühle KI-System-Optik (Standard). NEON = ursprüngliche Optik.
+   ===================================================================== */
+@font-face{font-family:'IBM Plex Mono';font-weight:400;src:url(fonts/ibm-plex-mono-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:'IBM Plex Mono';font-weight:500;src:url(fonts/ibm-plex-mono-latin-500-normal.woff2) format('woff2')}
+@font-face{font-family:'IBM Plex Mono';font-weight:600;src:url(fonts/ibm-plex-mono-latin-600-normal.woff2) format('woff2')}
+@font-face{font-family:'Space Grotesk';font-weight:500;src:url(fonts/space-grotesk-latin-500-normal.woff2) format('woff2')}
+@font-face{font-family:'Space Grotesk';font-weight:600;src:url(fonts/space-grotesk-latin-600-normal.woff2) format('woff2')}
+
+#ticker,#syslog,#assess{display:none}
+body.theme-tacvis{--nx-ice:#e6f3f8;--nx-cyan:#7fd8ff;--nx-dim:#8ea7b3;--nx-amber:#ffb35c;--nx-line:rgba(223,234,240,.18);--nx-bg:rgba(5,12,16,.62);
+  font-family:'IBM Plex Mono',ui-monospace,monospace;color:var(--nx-ice)}
+.theme-tacvis svg{color:var(--nx-ice);filter:none}
+.theme-tacvis #bezel{border:1px solid rgba(127,216,255,.22);box-shadow:none;border-radius:22px}
+
+/* Kopfzeile */
+.theme-tacvis #topline{left:0;right:0;top:60px;height:0;border-top:1px solid var(--nx-line)}
+.theme-tacvis #topline::before,.theme-tacvis #topline::after{display:none}
+.theme-tacvis #brand{left:28px;top:13px;gap:12px}
+.theme-tacvis #brand .logo{width:30px;height:30px;color:var(--nx-cyan)}
+.theme-tacvis #brand .title{font-family:'Space Grotesk',sans-serif;font-size:22px;font-weight:600;letter-spacing:.32em;text-shadow:none}
+.theme-tacvis #brand .sub{font-size:11px;color:var(--nx-dim);letter-spacing:.14em;margin-top:3px}
+.theme-tacvis #tabs{left:360px;right:200px;top:0;height:60px;gap:30px;align-items:stretch}
+.theme-tacvis .tab{width:auto;height:60px;flex-direction:row;font-size:13px;font-weight:500;letter-spacing:.14em;color:var(--nx-dim);border-bottom:2px solid transparent;padding:0 2px}
+.theme-tacvis .tab::before{display:none}
+.theme-tacvis .tab svg{display:none}
+.theme-tacvis .tab.active{color:var(--nx-ice);border-bottom-color:var(--nx-cyan)}
+.theme-tacvis .tab.active span{text-shadow:none}
+.theme-tacvis #battery{right:28px;top:20px;font-size:13px;font-weight:500;color:#b9cbd4;gap:8px}
+.theme-tacvis .bat{width:30px;height:14px;border:1px solid #b9cbd4;box-shadow:none;padding:1px;border-radius:3px}
+.theme-tacvis .bat::after{right:-4px;top:3px;width:2px;height:6px;background:#b9cbd4}
+.theme-tacvis #batFill{background:#b9cbd4;box-shadow:none}
+.theme-tacvis #ticker{display:block;position:absolute;left:0;right:0;top:70px;text-align:center;font-size:11px;letter-spacing:.16em;color:var(--nx-cyan);pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 300px}
+
+/* Linke Spalte: Systemprotokoll + Sensoren */
+.theme-tacvis #syslog{display:block;position:absolute;left:28px;top:100px;width:330px;font-size:12px;line-height:1.35;pointer-events:none}
+#syslog .sh,.theme-tacvis #status::before{font-size:11px;letter-spacing:.2em;color:var(--nx-dim);margin-bottom:6px;display:block}
+#syslogList div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:5px;text-shadow:0 0 4px rgba(0,0,0,.8)}
+#syslogList .ts{color:#6f8a96;margin-right:8px}
+#syslogList .warn{color:#ffd2a0} #syslogList .bad{color:#ff8a8a} #syslogList .ok{color:var(--nx-ice)}
+.theme-tacvis #status{left:28px;top:288px;width:320px;padding:0;gap:2px;background:none;border:0;box-shadow:none;backdrop-filter:none;border-radius:0}
+.theme-tacvis #status::before{content:"SENSOREN"}
+.theme-tacvis .row{font-size:12px;font-weight:500;gap:8px;text-shadow:0 0 4px rgba(0,0,0,.85)}
+.theme-tacvis #status .row{height:22px}
+.theme-tacvis .row b{color:#a9bfc9;font-weight:500;min-width:92px;text-shadow:0 0 4px rgba(0,0,0,.9)}
+.theme-tacvis .row span{color:var(--nx-ice);text-shadow:0 0 4px rgba(0,0,0,.85)}
+.theme-tacvis .row span.warn{color:var(--nx-amber);text-shadow:none}
+.theme-tacvis .row span.bad{color:#ff8a8a;text-shadow:none}
+.theme-tacvis .row span.off{color:#6f8a96}
+.theme-tacvis .row svg{width:14px;height:14px;opacity:.55}
+
+/* Rechte Spalte: runde Live-Karte, Position, Aktionen */
+.theme-tacvis #mini{left:auto;right:28px;top:96px;width:250px;height:250px;border-radius:50%;border:1px solid rgba(127,216,255,.5);box-shadow:none;background:rgba(5,12,16,.7)}
+.theme-tacvis #miniMap{left:-55px;top:-55px}
+.theme-tacvis .glive{left:-175px;top:-175px}
+.theme-tacvis #mini::after{content:"";position:absolute;inset:0;border-radius:50%;pointer-events:none;z-index:460;
+  background:conic-gradient(from 0deg,rgba(127,216,255,.16),rgba(127,216,255,0) 22%);animation:nxsweep 6s linear infinite}
+@keyframes nxsweep{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.theme-tacvis #mini::after{animation:none}}
+.theme-tacvis #mini .zoom{right:8px;gap:6px}
+.theme-tacvis #mini .zoom button{width:30px;height:30px;font-size:20px;line-height:22px;border:1px solid rgba(127,216,255,.5);box-shadow:none;border-radius:50%}
+.theme-tacvis #miniDist{display:none}
+.theme-tacvis #miniNorth{left:50%;top:6px;transform:translateX(-50%);border:0;background:none;font-size:12px;width:auto;height:auto}
+.theme-tacvis #miniLive{right:50%;transform:translateX(50%);top:auto;bottom:34px;font-size:11px;color:var(--nx-cyan)}
+.theme-tacvis #miniLayer{right:50%;transform:translateX(50%);bottom:12px;border:0;background:none;color:var(--nx-dim);font-size:10px}
+.theme-tacvis #miniInfo{top:38%;font-size:11px;color:var(--nx-amber);padding:0 30px}
+.theme-tacvis .me-arrow svg{filter:none}
+.theme-tacvis #pos{right:28px;top:358px;width:250px;padding:0;background:none;border:0;box-shadow:none;backdrop-filter:none;gap:3px;border-radius:0}
+.theme-tacvis #pos .row{font-size:12px}
+.theme-tacvis #pos .row b{min-width:118px;color:#a9bfc9;text-shadow:0 0 4px rgba(0,0,0,.9)}
+.theme-tacvis #pos .row svg{display:none}
+.theme-tacvis #pos .num{color:var(--nx-ice);font-weight:500}
+.theme-tacvis #pos .accbars{width:14px;height:14px}
+.theme-tacvis #actions{right:22px;top:462px;width:272px;flex-direction:row;flex-wrap:wrap;justify-content:space-between;gap:10px 0}
+.theme-tacvis .act{width:52px;height:auto;gap:5px;background:none;border:0;box-shadow:none;font-size:10px;font-weight:500;letter-spacing:.08em}
+.theme-tacvis .act svg{width:46px;height:46px;padding:12px;box-sizing:border-box;border:1px solid rgba(127,216,255,.6);border-radius:50%;color:var(--nx-ice);filter:none;background:rgba(5,12,16,.45)}
+.theme-tacvis .act.sq{width:52px;height:auto;margin-top:0}
+.theme-tacvis .act.on svg{background:rgba(127,216,255,.18)}
+.theme-tacvis .act.recording svg{border-color:#ff5d5d;color:#ff5d5d}
+.theme-tacvis .act span{text-shadow:0 0 4px rgba(0,0,0,.85)}
+
+/* Kompass unten in der Mitte */
+.theme-tacvis #compass{left:350px;right:350px;bottom:40px;height:76px}
+.theme-tacvis #compass .tri{top:auto;bottom:24px;border-left-width:7px;border-right-width:7px;border-bottom-width:11px;border-bottom-color:var(--nx-cyan);filter:none}
+.theme-tacvis #headBox{top:-12px;min-width:140px;height:42px;font-family:'Space Grotesk',sans-serif;font-size:30px;font-weight:600;color:var(--nx-cyan);text-shadow:none;background:rgba(5,12,16,.78);border:1px solid rgba(127,216,255,.35);border-radius:6px;box-shadow:none}
+
+/* Fusszeile */
+.theme-tacvis #foot{left:28px;right:28px;bottom:12px;height:24px;justify-content:flex-start;gap:22px}
+.theme-tacvis .pill{padding:0;background:none;border:0;box-shadow:none;font-size:11px;font-weight:500;letter-spacing:.12em;gap:6px;color:var(--nx-dim)}
+.theme-tacvis .pill svg{display:none}
+.theme-tacvis .pill b{font-weight:500}
+.theme-tacvis .pill span{color:var(--nx-ice);text-shadow:none}
+.theme-tacvis .pill.rec{margin-left:auto;border:0;color:#ff8a8a;box-shadow:none;text-shadow:0 0 4px rgba(0,0,0,.9)}
+.theme-tacvis .pill.rec b{color:#ff8a8a;font-size:12px}
+.theme-tacvis .pill.rec span{font-size:12px}
+.theme-tacvis .pill.rec i{width:9px;height:9px}
+.theme-tacvis .pill.rec.on{background:none}
+
+/* Meldungen und Tab-Inhalte */
+.theme-tacvis #agentMsg{top:94px;font-size:12px;font-weight:500;color:var(--nx-ice);text-shadow:none;background:rgba(5,12,16,.85);border:1px solid rgba(127,216,255,.45);border-radius:4px}
+.theme-tacvis #agentMsg.warn{border-color:var(--nx-amber);color:#ffe0b8}
+.theme-tacvis .sheet{background:rgba(4,10,13,.93);border:1px solid rgba(127,216,255,.38);border-radius:8px;box-shadow:none;top:96px}
+.theme-tacvis .sheet.map{top:96px}
+.theme-tacvis .sheet h2{font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:600;letter-spacing:.14em;color:var(--nx-ice);text-shadow:none}
+.theme-tacvis .sheet h2 small{color:var(--nx-dim);font-family:'IBM Plex Mono',monospace}
+.theme-tacvis .sheet h3{font-size:12px;letter-spacing:.2em;color:var(--nx-dim)}
+.theme-tacvis .kv,.theme-tacvis .set{font-size:14px;font-weight:500;border-bottom:1px solid var(--nx-line)}
+.theme-tacvis .kv b{color:var(--nx-dim);font-weight:500}
+.theme-tacvis .kv span{color:var(--nx-ice);text-shadow:none}
+.theme-tacvis .btn{font-size:13px;font-weight:500;letter-spacing:.1em;border:1px solid rgba(127,216,255,.6);border-radius:4px;box-shadow:none;background:rgba(5,12,16,.5)}
+.theme-tacvis .btn.primary{background:rgba(127,216,255,.16);box-shadow:none}
+.theme-tacvis .btn.warn{border-color:var(--nx-amber);color:#ffe0b8}
+.theme-tacvis .item{font-size:13px;font-weight:500;border:1px solid var(--nx-line);border-radius:4px}
+.theme-tacvis .item .v{color:var(--nx-cyan);text-shadow:none}
+.theme-tacvis .set input[type=checkbox]{border:1px solid var(--nx-cyan)}
+.theme-tacvis .set input[type=checkbox]:checked{background:rgba(127,216,255,.25)}
+.theme-tacvis .set input[type=checkbox]:checked::after{background:var(--nx-cyan);box-shadow:none}
+.theme-tacvis select,.theme-tacvis .set input[type=text],.theme-tacvis .set input[type=password]{font-family:'IBM Plex Mono',monospace;font-size:13px;color:var(--nx-ice);background:#071015;border:1px solid rgba(127,216,255,.5);border-radius:4px}
+.theme-tacvis .privacy{border-color:var(--nx-line);color:var(--nx-dim);font-size:12px}
+.theme-tacvis .hint{color:var(--nx-dim);font-size:12px}
+.theme-tacvis .mapinfo{border:1px solid rgba(127,216,255,.5);color:var(--nx-cyan);font-size:13px;background:rgba(5,12,16,.85)}
+.theme-tacvis #splash{font-family:'Space Grotesk',sans-serif;font-size:40px;letter-spacing:.32em}
+.theme-tacvis #splash .logo{width:90px;height:90px;color:var(--nx-cyan)}
+.theme-tacvis #splash small{font-family:'IBM Plex Mono',monospace;font-size:14px;color:var(--nx-cyan)}
+
+/* TACVIS: dezente Hinterlegung für Lesbarkeit auf hellem Bild, Lagebeurteilung */
+.theme-tacvis #syslog,.theme-tacvis #status,.theme-tacvis #assess,.theme-tacvis #pos{background:rgba(4,10,14,.42);padding:8px 10px;border-radius:6px;box-sizing:border-box}
+.theme-tacvis #syslog{left:18px;top:92px;width:350px}
+.theme-tacvis #status{left:18px;top:282px;width:350px}
+.theme-tacvis #pos{right:22px;width:262px}
+.theme-tacvis #assess{display:block;position:absolute;left:18px;top:540px;width:350px;font-size:11px;pointer-events:none}
+#assess .sh{font-size:11px;letter-spacing:.2em;color:var(--nx-dim);margin-bottom:6px}
+#assess .ar{display:flex;align-items:center;gap:8px;height:20px}
+#assess .ar b{width:92px;font-weight:500;color:#a9bfc9}
+#assess .ar i{flex:1;height:6px;background:rgba(223,234,240,.12);border-radius:3px;overflow:hidden}
+#assess .ar u{display:block;height:100%;width:0;background:var(--nx-cyan);transition:width .4s}
+#assess .ar u.warn{background:var(--nx-amber)} #assess .ar u.bad{background:#ff8a8a}
+#assess .ar span{width:96px;text-align:right;color:var(--nx-ice)}
+.theme-tacvis #ticker{padding:0 320px}
+/* TACVIS: Verlaufsschleier oben/unten, damit Kopf- und Fusszeile auch auf hellem Bild lesbar sind */
+.theme-tacvis #hud::before,.theme-tacvis #hud::after{content:"";position:absolute;left:0;right:0;pointer-events:none;z-index:-1}
+.theme-tacvis #hud::before{top:0;height:140px;background:linear-gradient(rgba(3,8,11,.72),rgba(3,8,11,0))}
+.theme-tacvis #hud::after{bottom:0;height:120px;background:linear-gradient(rgba(3,8,11,0),rgba(3,8,11,.7))}
+.theme-tacvis #ticker,.theme-tacvis .tab,.theme-tacvis #brand .sub,.theme-tacvis #battery,.theme-tacvis .pill,.theme-tacvis #compass{text-shadow:0 0 5px rgba(0,0,0,.95)}

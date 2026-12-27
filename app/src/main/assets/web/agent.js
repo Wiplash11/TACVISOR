@@ -1,6 +1,6 @@
 // KI-Agent: überwacht laufend alle Teilsysteme, repariert selbstständig
 // (Kamera, KI-Erkennung, GPS, Sensoren, Hintergrunddienst), passt Leistung an
-// Akku/Temperatur an und meldet Ereignisse (Text + Sprache).
+// Akku/Temperatur an und meldet Ereignisse still als Text (keine Sprachausgabe).
 
 import { N } from './native.js';
 
@@ -26,12 +26,11 @@ export class Agent {
     return true;
   }
 
-  note(level, text, speak = false) {
+  note(level, text) {   // still: nur Systemprotokoll + Einblendung, keine Sprache
     const e = { t: new Date(), level, text };
     this.log.unshift(e);
     if (this.log.length > 200) this.log.length = 200;
     this.app.onAgentNote(e);
-    // Keine Sprachausgabe: der KI-Agent arbeitet still.
   }
 
   status() {
@@ -84,15 +83,15 @@ export class Agent {
 
     // ---------- Berechtigung / GPS
     if (ns.perm === false) {
-      if (this.can('perm', 60000)) this.note('bad', 'Standort-Berechtigung fehlt – bitte erlauben', true);
+      if (this.can('perm', 60000)) this.note('bad', 'Standort-Berechtigung fehlt');
       if (!this.permAsked) { this.permAsked = true; N.requestPermissions(); }
     } else if (ns.gpsOn === false) {
-      if (this.can('gpsoff', 120000)) this.note('bad', 'GPS ist ausgeschaltet – bitte Standort aktivieren', true);
+      if (this.can('gpsoff', 120000)) this.note('bad', 'GPS ausgeschaltet');
     } else if (ns.perm) {
       const lost = ns.fixAge < 0 || ns.fixAge > 15000;
       if (lost && this.uptime > 25000 && this.can('gps', 30000)) {
         this.repairs++;
-        if (!this.gpsLost) this.note('warn', 'GPS-Fix verloren – Empfänger neu gestartet', true);
+        if (!this.gpsLost) this.note('warn', 'GPS-Fix verloren – Empfänger neu gestartet');
         else this.note('info', 'Suche weiter Satelliten – Empfänger erneut gestartet');
         this.gpsLost = true;
         N.restartGps();
@@ -103,7 +102,7 @@ export class Agent {
         N.restartGps();
       } else if (!lost && this.gpsLost) {
         this.gpsLost = false;
-        this.note('ok', `GPS-Fix wieder da (± ${Math.round(ns.acc || 0)} m, ${ns.satUsed || 0} Satelliten)`, true);
+        this.note('ok', `GPS-Fix wieder da (± ${Math.round(ns.acc || 0)} m, ${ns.satUsed || 0} Satelliten)`);
       }
     }
 
@@ -114,7 +113,7 @@ export class Agent {
       N.restartSensors();
     }
     if (ns.compAcc != null && ns.compAcc <= 1 && ns.orientAge >= 0 && this.can('comp', 180000)) {
-      this.note('warn', 'Kompass ungenau – Handy in Form einer Acht bewegen', true);
+      this.note('warn', 'Kompass ungenau – Handy in Form einer Acht bewegen');
     }
 
     // ---------- Hintergrunddienst
@@ -125,20 +124,21 @@ export class Agent {
     }
 
     // ---------- Akku / Temperatur → Sparmodus
-    const lowBat = ns.bat >= 0 && ns.bat <= 20 && !ns.chg;
-    const hot = (ns.thermal || 0) >= 3 || (ns.bTemp || 0) >= 46;
+    // Volle Qualität (4K) bleibt, so lange es geht – Sparmodus erst bei kritischem Akku oder Hitze
+    const lowBat = ns.bat >= 0 && ns.bat <= 10 && !ns.chg;
+    const hot = (ns.thermal || 0) >= 4 || (ns.bTemp || 0) >= 48;
     if ((lowBat || hot) && !this.eco) {
       this.eco = true;
-      this.note('warn', hot ? 'Gerät heiss – Sparmodus aktiv, Auflösung und KI-Rate reduziert' : `Akku ${ns.bat} Prozent – Sparmodus aktiv`, true);
+      this.note('warn', hot ? 'Gerät sehr heiss – Auflösung vorübergehend 1080p, KI-Rate reduziert' : `Akku ${ns.bat} Prozent – Sparmodus aktiv (1080p)`);
       a.applyEco(true);
-    } else if (this.eco && !lowBat && !hot && ((ns.bat || 0) > 25 || ns.chg) && (ns.thermal || 0) < 2 && (ns.bTemp || 0) < 42) {
+    } else if (this.eco && !lowBat && !hot && ((ns.bat || 0) > 15 || ns.chg) && (ns.thermal || 0) < 3 && (ns.bTemp || 0) < 44) {
       this.eco = false;
-      this.note('ok', 'Sparmodus beendet – volle Leistung');
+      this.note('ok', 'Sparmodus beendet – wieder volle Auflösung');
       a.applyEco(false);
     }
     if (ns.bat >= 0 && ns.bat <= 7 && !ns.chg && a.rec.on) {
       a.stopVideo();
-      this.note('bad', 'Akku kritisch – Videoaufnahme gesichert und beendet', true);
+      this.note('bad', 'Akku kritisch – Videoaufnahme gesichert und beendet');
     }
 
     // ---------- Track ohne Empfang
@@ -148,7 +148,7 @@ export class Agent {
 
     // ---------- Video-Aufnahme
     if (a.rec.on && a.rec.error && this.can('recerr', 10000)) {
-      this.note('bad', `Videoaufnahme gestört (${a.rec.error}) – wird gesichert`, true);
+      this.note('bad', `Videoaufnahme gestört (${a.rec.error}) – wird gesichert`);
       a.stopVideo();
     }
 
@@ -157,8 +157,21 @@ export class Agent {
     if (wp && a.ns.lat != null && ns.acc < 30) {
       const dist = a.distTo(wp);
       if (dist < Math.max(8, ns.acc * 1.5) && this.can('wp' + wp.id, 600000)) {
-        this.note('ok', `Wegpunkt ${wp.name} erreicht`, true);
+        this.note('ok', `Wegpunkt ${wp.name} erreicht`);
       }
+    }
+
+    // ---------- Schärfe-Wächter: Unschärfe erkennen und automatisch neu scharfstellen
+    const sh = a.sharp, cs = a.cam;
+    if (sh && cs.state === 'live') {
+      const now = performance.now();
+      if (sh.state === 'UNSCHARF' && sh.blurSince && now - sh.blurSince > 700 && this.can('refocus', 2500)) {
+        a.refocus();
+        this.refocusN = (this.refocusN || 0) + 1;
+        if (this.can('refocusNote', 20000)) this.note('info', 'Unschärfe erkannt – Kamera neu scharfgestellt');
+        sh.blurSince = now;   // nächster Versuch frühestens nach Ablauf der Sperre
+      }
+      if (sh.state === 'SCHARF') this.refocusN = 0;
     }
 
     // ---------- Bildaufbereitung (Schärfe) & Bildrate
@@ -212,12 +225,12 @@ export class Agent {
     else parts.push(`KI-Erkennung ${a.det.status.toLowerCase()}`);
     if (a.lage.text) parts.push(`Im Bild: ${a.lage.text.replace(/ · /g, ', ')}`);
     const t = a.target;
-    if (t && t.dist) parts.push(`Hauptziel ${t.tag || ''} ${t.species || a.label(t.cls)} in ${t.dist.toFixed(0)} Metern, Richtung ${Math.round(t.brg)} Grad, Fokus ${a.focus.state === 'ZIEL' ? 'auf Ziel' : 'automatisch'}`);
+    if (t && t.dist) parts.push(`Nächster Kontakt: ${t.species || a.label(t.cls)} in ${t.dist.toFixed(0)} Metern${t.move ? ', ' + t.move.toLowerCase() : ''}`);
     if (ns.bat >= 0) parts.push(`Akku ${ns.bat} Prozent`);
     if (ns.trk) parts.push(`Track ${(ns.trkDist / 1000).toFixed(2).replace('.', ',')} Kilometer`);
     parts.push(`${this.repairs} automatische Korrekturen seit Start`);
     const txt = 'Lagebericht: ' + parts.join('. ') + '.';
-    this.note('info', txt, true);
+    this.note('info', txt);
     return txt;
   }
 }

@@ -1,0 +1,13 @@
+# Build-Ausgaben
+build/
+app/build/
+.gradle/
+*.apk
+*.aab
+
+# IDE / lokal
+local.properties
+.idea/
+*.iml
+.DS_Store
+captures/

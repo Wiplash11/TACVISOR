@@ -5,6 +5,7 @@ import { Agent } from './agent.js';
 import { MapView, LAYERS, tileUrls } from './map.js';
 import { Enhancer } from './enhance.js';
 import { GoogleLive } from './gmap.js';
+import { Sharpness } from './sharp.js';
 
 const $ = (id) => document.getElementById(id);
 const D2R = Math.PI / 180, R2D = 180 / Math.PI;
@@ -12,12 +13,14 @@ const DEMO = !isNative && /demo/.test(location.search);
 const FORCE_CPU = /cpu/.test(location.search);
 
 // ------------------------------------------------------------------ Einstellungen
-const DEFAULTS = { speech: true, detect: true, autoLock: true, haptic: true, photoHud: true, trueNorth: true,
-  res: '1080', rate: '10', thresh: '0.45', mapLayer: 'google_live', overlay: true,
-  focusTarget: true, sharpen: true, dimBg: true, mapRotate: true, model: 'auto', mapTint: true, googleKey: '' };
+const DEFAULTS = { detect: true, haptic: true, photoHud: true, videoHud: false, theme: 'tacvis', trueNorth: true,
+  res: '4k', rate: '10', thresh: '0.45', mapLayer: 'google_live', overlay: true,
+  focusTarget: true, sharpen: true, dimBg: false, mapRotate: true, model: 'auto', mapTint: true, googleKey: '' };
 function load(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } }
 function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 const settings = Object.assign({}, DEFAULTS, load('tv.settings', {}));
+if (settings.theme === 'nexus') settings.theme = 'tacvis';   // alte Bezeichnung übernehmen
+delete settings.speech;                                         // Sprachausgabe gibt es nicht mehr
 settings.rate = Number(settings.rate); settings.thresh = Number(settings.thresh);
 let points = load('tv.points', []);           // Wegpunkte + Marker
 let activeWpId = load('tv.activeWp', null);
@@ -26,6 +29,7 @@ let activeWpId = load('tv.activeWp', null);
 const video = $('video'), ar = $('ar'), actx = ar.getContext('2d');
 const enhCv = $('enh');
 let enh = null, enhOn = false, enhScale = 1;
+const sharp = new Sharpness();   // Schärfe-Wächter (vom KI-Agenten genutzt)
 const perf = { fps: 60, frames: 0, t: performance.now(), slowSince: 0 };
 const focus = { supported: null, lastAt: 0, lastX: -1, lastY: -1, tid: null, state: 'AUTO', tap: null };
 const tape = $('tape'), tctx = tape.getContext('2d');
@@ -34,8 +38,7 @@ let ns = {};
 let info = nativeInfo();
 let heading = 0, headingInit = false;
 let tab = 'visor';
-let lockedId = null, lockLostAt = 0, lockWasLost = false;
-let target = null;                    // abgeleitete Zielwerte
+let target = null;                    // nächster Kontakt (nur Entfernung/Fokus, keine Verfolgung)
 let trackPts = [];
 let origin = null;                    // lokaler Nullpunkt für Geschwindigkeiten
 let zoomFactor = 1, torchOn = false;
@@ -51,7 +54,9 @@ const app = {
   startCamera, initDetector, applyEco, stopVideo, activeWp, distTo, label, cardinalLong,
   onAgentNote, perf, focus,
   get enh() { return enh; }, get enhOn() { return enhOn; },
-  reduceEnhance() { enhScale = 0.6; layout(); },
+  sharp,
+  refocus() { return refocus(); },
+  reduceEnhance() { enhScale = 0.6; const ew = Math.min(Math.round(innerWidth * dpr * enhScale), Math.round(1920 * enhScale)); enhCv.width = ew; enhCv.height = Math.round(ew * innerHeight / innerWidth); },
   get contacts() { return contacts; }, get lage() { return lage; },
   checkMap() { return checkMap(); },
   useFastModel() { det.close(); return initDetector(false, 'lite0'); },
@@ -73,7 +78,10 @@ function layout() {
   enhCv.width = ew; enhCv.height = Math.round(ew * innerHeight / innerWidth);
   const r = $('compass').getBoundingClientRect();
   tape.width = Math.round(r.width * dpr); tape.height = Math.round(r.height * dpr);
+  uiRects = ['syslog', 'status', 'assess', 'mini', 'pos', 'actions', 'compass', 'ticker', 'brand', 'tabs'].map(id => $(id) && $(id).getBoundingClientRect())
+    .filter(b => b && b.width > 0).map(b => ({ x: b.left - 4, y: b.top - 4, w: b.width + 8, h: b.height + 8 }));
 }
+let uiRects = [];
 addEventListener('resize', () => { layout(); miniMap.refresh(); bigMap.refresh(); });
 
 // ------------------------------------------------------------------ Hilfen
@@ -140,6 +148,35 @@ function updateTrail() {
   if (Date.now() - trailSaved > 30000) { trailSaved = Date.now(); save('tv.trail', { t: Date.now(), p: trail.slice(-1500) }); }
 }
 
+// ---- Neu scharfstellen (vom KI-Agenten bei Unschärfe, nach Zoom, vor dem Foto)
+async function refocus() {
+  if (!cam.track || cam.state !== 'live') return false;
+  const fm = (cam.caps && cam.caps.focusMode) || [];
+  try {
+    if (target && focus.supported !== false) {
+      const r = target.box;
+      focus.lastAt = performance.now();
+      await focusAt((r.x + r.w / 2) / (video.videoWidth || 1), (r.y + r.h * 0.3) / (video.videoHeight || 1), true);
+    } else if (fm.includes('single-shot')) await cam.track.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] });
+    else if (fm.includes('manual') && fm.includes('continuous')) {
+      // Manche Kameras starten den Fokuslauf nur nach einem Moduswechsel neu
+      await cam.track.applyConstraints({ advanced: [{ focusMode: 'manual' }] });
+    }
+  } catch (x) {}
+  setTimeout(() => { if (cam.track && fm.includes('continuous')) cam.track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {}); }, 900);
+  return true;
+}
+// Wartet kurz, bis das Bild scharf ist (für Fotos); höchstens maxMs
+async function waitSharp(maxMs) {
+  const t0 = performance.now();
+  if (sharp.state === 'UNSCHARF' || sharp.state === 'WEICH') refocus();
+  while (performance.now() - t0 < maxMs) {
+    if (sharp.state === 'SCHARF' || sharp.state === 'DUNKEL') return true;
+    await new Promise(r => setTimeout(r, 60));
+  }
+  return sharp.state === 'SCHARF';
+}
+
 // ---- Fokus auf Ziel (Autofokus- und Belichtungspunkt der Kamera)
 async function focusAt(xn, yn, single) {
   if (!cam.track || !settings.focusTarget) return;
@@ -200,7 +237,7 @@ async function startCamera() {
   cam.starting = true;
   stopCamera();
   cam.state = 'start';
-  const r = agent.eco ? '720' : settings.res;
+  const r = agent.eco ? '1080' : settings.res;
   let stream = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({ facingMode: { ideal: 'environment' }, frameRate: { ideal: 30 } }, resConstraints(r)) });
@@ -217,9 +254,20 @@ async function startCamera() {
     const caps = cam.track.getCapabilities ? cam.track.getCapabilities() : {};
     cam.caps = caps;
     focus.lastX = -1; focus.tid = null;
-    const adv = [];
-    if (caps.focusMode && caps.focusMode.includes('continuous')) adv.push({ focusMode: 'continuous' });
-    if (adv.length) await cam.track.applyConstraints({ advanced: adv });
+    // Dauerhaft scharf: Autofokus, Belichtung und Weissabgleich laufend automatisch
+    const adv = {};
+    if (caps.focusMode && caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
+    if (caps.exposureMode && caps.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
+    if (caps.whiteBalanceMode && caps.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
+    if (Object.keys(adv).length) await cam.track.applyConstraints({ advanced: [adv] });
+    // Höchste Auflösung, die die Kamera hergibt (Obergrenze 4K/UHD, damit es flüssig bleibt)
+    if (r === '4k' && caps.width && caps.height) {
+      const st0 = cam.track.getSettings ? cam.track.getSettings() : {};
+      const tw = Math.min(caps.width.max || 0, 3840), th = Math.min(caps.height.max || 0, 2160);
+      if (tw && th && (st0.width || 0) * (st0.height || 0) < tw * th * 0.9) {
+        try { await cam.track.applyConstraints({ width: { ideal: tw }, height: { ideal: th }, frameRate: { ideal: 30 } }); } catch (x) {}
+      }
+    }
     const z = $('oZoom');
     if (caps.zoom) { z.min = caps.zoom.min; z.max = caps.zoom.max; z.step = caps.zoom.step || 0.1; z.value = caps.zoom.min; cam.minZoom = caps.zoom.min || 1; }
     else { z.min = 1; z.max = 1; }
@@ -227,8 +275,11 @@ async function startCamera() {
   } catch (e) {}
   const st = cam.track.getSettings ? cam.track.getSettings() : {};
   const h = Math.min(st.width || video.videoWidth || 0, st.height || video.videoHeight || 0);
-  cam.label = h >= 2000 ? '4K' : h >= 1000 ? '1080p' : h >= 700 ? '720p' : h ? h + 'p' : 'LIVE';
+  cam.label = h >= 2000 ? '4K' : h >= 1400 ? '1440p' : h >= 1000 ? '1080p' : h >= 700 ? '720p' : h ? h + 'p' : 'LIVE';
+  cam.w = st.width || video.videoWidth; cam.h = st.height || video.videoHeight;
+  try { cam.imageCapture = typeof ImageCapture !== 'undefined' ? new ImageCapture(cam.track) : null; } catch (e) { cam.imageCapture = null; }
   cam.state = 'live';
+  sharp.reset();
   cam.lastFrameAt = performance.now();
   cam.starting = false;
   hideSplash();
@@ -323,18 +374,10 @@ function motion(t, now) {
   const sp = t.speed || 0, vr = t.vr || 0;
   t.move = sp < 0.3 && Math.abs(vr) < 0.3 ? 'STEHT' : vr < -0.35 ? 'NÄHERT SICH' : vr > 0.35 ? 'ENTFERNT SICH' : 'QUERT';
 }
-function assignTag(t) {
-  if (t.tag) return;
-  const g = groupOf(t.cls);
-  const used = new Set(tracker.tracks.filter(x => x.tag && x.tag[0] === g).map(x => +x.tag.slice(1)));
-  let n = 1; while (used.has(n)) n++;
-  t.tag = g + n;
-}
 function dispLabel(t) { return t.species || label(t.cls); }
 const shortMove = (m) => ({ 'NÄHERT SICH': 'NÄHERT', 'ENTFERNT SICH': 'ENTFERNT' }[m] || m);
 
 let contacts = [];                 // alle erfassten Personen / Tiere / Fahrzeuge
-let autoId = null;                 // automatisch gewähltes Hauptziel
 const lage = { pending: '', since: 0, announced: '', text: '' };
 
 function lageOf(list) {
@@ -349,7 +392,7 @@ function updateTargets(now) {
   const vis = tracker.visible(now);
   for (const t of vis) measure(t, now);
   contacts = vis.filter(t => groupOf(t.cls) !== 'O' && t.hits >= 3);
-  for (const t of contacts) { assignTag(t); motion(t, now); }
+  for (const t of contacts) motion(t, now);
 
   // --- Lagebild: Zusammensetzung stabil 1.5 s → melden
   const txt = lageOf(contacts);
@@ -360,39 +403,15 @@ function updateTargets(now) {
     if (txt) agent.note('info', `Lage: ${txt.replace(/ · /g, ', ')} erkannt`, contacts.some(t => groupOf(t.cls) !== 'F'));
     else if (had) agent.note('info', 'Keine Personen oder Tiere mehr im Bild');
   }
-  // --- Annäherung melden
+  // --- Annäherung melden (anonym: Art, Entfernung, Richtung – keine Kennung, keine Verfolgung)
   for (const t of contacts) {
-    if (groupOf(t.cls) === 'F' || t.move !== 'NÄHERT SICH' || !t.dist || t.dist > 15 || (t.speed || 0) < 0.4) continue;
-    if (agent.can('appr' + t.id, 20000)) agent.note('warn', `${t.tag} ${dispLabel(t)} nähert sich – ${Math.round(t.dist)} Meter`, true);
+    if (groupOf(t.cls) === 'F' || t.move !== 'NÄHERT SICH' || !t.dist || t.dist > 15) continue;
+    if (agent.can('appr' + t.id, 20000)) agent.note('warn', `${dispLabel(t)} nähert sich – ${Math.round(t.dist)} Meter`, true);
   }
 
-  // --- Hauptziel: manuell erfasst, sonst automatisch das nächste (Person vor Tier)
-  let t = lockedId != null ? tracker.get(lockedId) : null;
-  if (t && now - t.last > 1200) {
-    if (!lockWasLost) { lockWasLost = true; lockLostAt = now; agent.note('warn', `${t.tag || ''} ${dispLabel(t)} verloren – suche …`, true); }
-    if (now - lockLostAt > 6000) { lockedId = null; lockWasLost = false; agent.note('info', 'Zielsuche beendet – automatische Auswahl'); }
-    else { target = Object.assign({}, t, { lost: true }); return; }
-    t = null;
-  }
-  if (t && lockWasLost) { lockWasLost = false; agent.note('ok', `${t.tag} ${dispLabel(t)} wieder erfasst`, true); }
-  if (!t && lockedId != null) { lockedId = null; lockWasLost = false; }
-  if (!t && settings.autoLock) {
-    const cand = contacts.filter(c => groupOf(c.cls) !== 'F').sort((a, b) => (PRIO[groupOf(a.cls)] - PRIO[groupOf(b.cls)]) || ((a.dist || 999) - (b.dist || 999)));
-    let cur = autoId != null ? contacts.find(c => c.id === autoId) : null;
-    const best = cand[0] || null;
-    // nur wechseln, wenn das neue Ziel klar näher ist (kein Hin- und Herspringen)
-    if (!cur || (best && best !== cur && (PRIO[groupOf(best.cls)] < PRIO[groupOf(cur.cls)] || (best.dist || 999) < (cur.dist || 999) * 0.75))) cur = best;
-    if (cur && cur.id !== autoId && settings.haptic) N.vibrate(25);
-    autoId = cur ? cur.id : null;
-    t = cur;
-  }
-  target = t || null;
-}
-
-function lock(t, manual) {
-  lockedId = t.id; lockWasLost = false;
-  agent.note('info', `Hauptziel: ${t.tag || ''} ${dispLabel(t)}${manual ? ' (manuell)' : ''}`, manual);
-  if (settings.haptic) N.vibrate(40);
+  // --- Nächster Kontakt: nur für Entfernungsanzeige und Autofokus. Es gibt kein Anvisieren,
+  //     kein Festhalten und keine Verfolgung einzelner Personen.
+  target = contacts.filter(c => c.dist).sort((a, b) => a.dist - b.dist)[0] || null;
 }
 
 // ---- Tierart genauer bestimmen (nur Tierart – keine Personen-/Gesichtserkennung)
@@ -408,25 +427,17 @@ function refineSpecies(now) {
   const best = Object.entries(c.spVotes).sort((a, b) => b[1] - a[1])[0];
   if (best && best[1] > 0.3 && c.species !== best[0]) {
     c.species = best[0];
-    agent.note('info', `${c.tag}: Tierart bestimmt – ${best[0]}`);
+    agent.note('info', `Tierart bestimmt: ${best[0]}`);
   }
 }
 
-// Antippen im Bild = Ziel wählen / freigeben
+// Antippen im Bild = dort scharfstellen (es wird nichts und niemand ausgewählt)
 ar.addEventListener('pointerdown', (e) => {
   if (tab !== 'visor' && tab !== 'scan') return;
   const m = vmap(), now = performance.now();
   const vx = (e.clientX - m.ox) / m.s, vy = (e.clientY - m.oy) / m.s;
-  const hits = tracker.visible(now, 1000).filter(t => vx >= t.box.x - 20 && vx <= t.box.x + t.box.w + 20 && vy >= t.box.y - 20 && vy <= t.box.y + t.box.h + 20)
-    .sort((a, b) => a.box.w * a.box.h - b.box.w * b.box.h);
-  if (hits.length) { lock(hits[0], true); return; }
-  if (lockedId == null) {
-    // Antippen ohne Objekt = dort scharfstellen
-    focus.tap = { x: e.clientX, y: e.clientY, t: now };
-    if (vx >= 0 && vy >= 0 && vx <= m.vw && vy <= m.vh) { focus.lastAt = now; focusAt(vx / m.vw, vy / m.vh, true); }
-    return;
-  }
-  { lockedId = null; target = null; agent.note('info', 'Manuelles Ziel freigegeben – automatische Auswahl aktiv'); }
+  focus.tap = { x: e.clientX, y: e.clientY, t: now };
+  if (vx >= 0 && vy >= 0 && vx <= m.vw && vy <= m.vh) { focus.lastAt = now; focusAt(vx / m.vw, vy / m.vh, true); }
 });
 
 // ------------------------------------------------------------------ AR-Zeichnung
@@ -448,13 +459,19 @@ function brackets(ctx, x, y, w, h, len, lw, color) {
 }
 function rrect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
 
+// Farben je Thema
+const NX = { line: 'rgba(230,243,248,', ice: '#e6f3f8', cyan: '#7fd8ff', amber: '#ffb35c', dim: '#8ea7b3',
+  font: "'IBM Plex Mono', ui-monospace, monospace", head: "'Space Grotesk', sans-serif",
+  grp: { P: '#e6f3f8', T: '#7fd8ff', F: '#b9c7ff' } };
+const isTacvis = () => settings.theme !== 'neon';
+
 function drawAR(now) {
-  const k = S, c = actx;
+  const k = S, c = actx, nx = isTacvis();
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.clearRect(0, 0, innerWidth, innerHeight);
   if (!settings.overlay) return;
   const cx = innerWidth / 2, cy = innerHeight * 0.465;
-  c.lineCap = 'butt';
+  c.lineCap = 'butt'; c.shadowBlur = 0;
 
   // --- künstlicher Horizont (Neigung/Roll)
   const f = fov();
@@ -463,46 +480,44 @@ function drawAR(now) {
     const pxPerRad = (innerHeight / 2) / Math.atan(f.tv);
     const off = (ns.pitch || 0) * D2R * pxPerRad;
     c.save(); c.translate(cx, cy + off); c.rotate(roll);
-    c.setLineDash([10 * k, 12 * k]); c.strokeStyle = GA + '.28)'; c.lineWidth = 1.5 * k;
+    c.setLineDash([10 * k, 12 * k]); c.strokeStyle = nx ? NX.line + '.18)' : GA + '.28)'; c.lineWidth = (nx ? 1 : 1.5) * k;
     c.beginPath(); c.moveTo(-innerWidth, 0); c.lineTo(-150 * k, 0); c.moveTo(150 * k, 0); c.lineTo(innerWidth, 0); c.stroke();
     c.restore(); c.setLineDash([]);
   }
 
-  glow(GA + '.9)', 6 * k);
-  // --- senkrechte Leitlinie oben + Distanzbox
-  const topY = 97 * k, boxY = 132 * k, boxH = 42 * k, boxW = 168 * k;
-  c.strokeStyle = GA + '.85)'; c.lineWidth = 2 * k;
-  c.beginPath(); c.moveTo(cx, topY); c.lineTo(cx, boxY); c.moveTo(cx, boxY + boxH); c.lineTo(cx, cy - 95 * k); c.stroke();
-  for (let i = 1; i <= 3; i++) { const y = boxY + boxH + i * 22 * k; c.beginPath(); c.moveTo(cx - 9 * k, y); c.lineTo(cx + 9 * k, y); c.stroke(); }
-  c.fillStyle = 'rgba(0,14,3,.78)'; rrect(c, cx - boxW / 2, boxY, boxW, boxH, 8 * k); c.fill();
-  c.strokeStyle = G; c.lineWidth = 2 * k; c.stroke();
-  let dtxt = '-- m';
   const wp = activeWp();
-  if (target && target.dist) dtxt = (target.approx ? '~' : '') + target.dist.toFixed(1) + ' m';
-  else if (wp && hasFix()) dtxt = 'WP ' + fmtDist(distTo(wp));
-  c.fillStyle = G; c.font = `700 ${32 * k}px Rajdhani`; c.textAlign = 'center'; c.textBaseline = 'middle';
-  c.fillText(dtxt, cx, boxY + boxH / 2 + 2 * k);
-
-  // --- waagrechtes Fadenkreuz
-  c.strokeStyle = GA + '.85)'; c.lineWidth = 2 * k;
-  const L1 = 300 * k, L0 = 60 * k;
-  c.beginPath(); c.moveTo(cx - L1, cy); c.lineTo(cx - L0, cy); c.moveTo(cx + L0, cy); c.lineTo(cx + L1, cy); c.stroke();
-  c.lineWidth = 1.5 * k;
-  for (let i = 0; i <= 10; i++) {
-    const x = L0 + i * (L1 - L0) / 10, hh = (i % 5 === 0 ? 9 : 5) * k;
-    c.beginPath(); c.moveTo(cx - x, cy - hh); c.lineTo(cx - x, cy + hh); c.moveTo(cx + x, cy - hh); c.lineTo(cx + x, cy + hh); c.stroke();
-  }
-  // senkrechte Linie unten zum Kompass
-  if (!target) { c.strokeStyle = GA + '.55)'; c.beginPath(); c.moveTo(cx, cy + 60 * k); c.lineTo(cx, innerHeight - 150 * k); c.stroke(); }
-
-  // --- Lagebild neben der Distanzbox
-  if (lage.text) {
-    c.font = `700 ${19 * k}px Rajdhani`; c.textAlign = 'left'; c.textBaseline = 'middle';
-    const lt = 'LAGE: ' + lage.text, lw = c.measureText(lt).width + 24 * k, lx = cx + boxW / 2 + 16 * k;
-    c.fillStyle = 'rgba(25,0,0,.72)'; rrect(c, lx, boxY + 4 * k, lw, boxH - 8 * k, 6 * k); c.fill();
-    glow('rgba(255,40,40,.7)', 5 * k); c.strokeStyle = 'rgba(255,60,60,.9)'; c.lineWidth = 1.5 * k; c.stroke();
-    c.fillStyle = '#ffd2d2'; c.fillText(lt, lx + 12 * k, boxY + boxH / 2 + 1 * k);
+  if (!nx) {
     glow(GA + '.9)', 6 * k);
+    // --- NEON: senkrechte Leitlinie + Distanzbox (nächster Kontakt)
+    const topY = 97 * k, boxY = 132 * k, boxH = 42 * k, boxW = 168 * k;
+    c.strokeStyle = GA + '.85)'; c.lineWidth = 2 * k;
+    c.beginPath(); c.moveTo(cx, topY); c.lineTo(cx, boxY); c.moveTo(cx, boxY + boxH); c.lineTo(cx, cy - 95 * k); c.stroke();
+    for (let i = 1; i <= 3; i++) { const y = boxY + boxH + i * 22 * k; c.beginPath(); c.moveTo(cx - 9 * k, y); c.lineTo(cx + 9 * k, y); c.stroke(); }
+    c.fillStyle = 'rgba(0,14,3,.78)'; rrect(c, cx - boxW / 2, boxY, boxW, boxH, 8 * k); c.fill();
+    c.strokeStyle = G; c.lineWidth = 2 * k; c.stroke();
+    let dtxt = '-- m';
+    if (target && target.dist) dtxt = (target.approx ? '~' : '') + target.dist.toFixed(1) + ' m';
+    else if (wp && hasFix()) dtxt = 'WP ' + fmtDist(distTo(wp));
+    c.fillStyle = G; c.font = `700 ${32 * k}px Rajdhani`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(dtxt, cx, boxY + boxH / 2 + 2 * k);
+    // waagrechtes Fadenkreuz
+    c.strokeStyle = GA + '.85)'; c.lineWidth = 2 * k;
+    const L1 = 300 * k, L0 = 60 * k;
+    c.beginPath(); c.moveTo(cx - L1, cy); c.lineTo(cx - L0, cy); c.moveTo(cx + L0, cy); c.lineTo(cx + L1, cy); c.stroke();
+    c.lineWidth = 1.5 * k;
+    for (let i = 0; i <= 10; i++) {
+      const x = L0 + i * (L1 - L0) / 10, hh = (i % 5 === 0 ? 9 : 5) * k;
+      c.beginPath(); c.moveTo(cx - x, cy - hh); c.lineTo(cx - x, cy + hh); c.moveTo(cx + x, cy - hh); c.lineTo(cx + x, cy + hh); c.stroke();
+    }
+    // Lagebild neben der Distanzbox
+    if (lage.text) {
+      c.font = `700 ${19 * k}px Rajdhani`; c.textAlign = 'left'; c.textBaseline = 'middle';
+      const lt = 'LAGE: ' + lage.text, lw = c.measureText(lt).width + 24 * k, lx = cx + boxW / 2 + 16 * k;
+      c.fillStyle = 'rgba(25,0,0,.72)'; rrect(c, lx, boxY + 4 * k, lw, boxH - 8 * k, 6 * k); c.fill();
+      glow('rgba(255,40,40,.7)', 5 * k); c.strokeStyle = 'rgba(255,60,60,.9)'; c.lineWidth = 1.5 * k; c.stroke();
+      c.fillStyle = '#ffd2d2'; c.fillText(lt, lx + 12 * k, boxY + boxH / 2 + 1 * k);
+    }
+    c.shadowBlur = 0;
   }
 
   // --- Objekte (nur im freien Sichtbereich zwischen Kopfzeile und Kompassband)
@@ -510,105 +525,144 @@ function drawAR(now) {
   c.beginPath(); c.rect(0, 100 * k, innerWidth, innerHeight - 100 * k - 150 * k); c.clip();
   const m = vmap(), vis = tracker.visible(now);
   const toS = (b) => ({ x: m.ox + b.x * m.s, y: m.oy + b.y * m.s, w: b.w * m.s, h: b.h * m.s });
-  c.textAlign = 'left';
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+
   // sonstige Objekte nur im SCAN-Tab
   if (tab === 'scan') for (const t of vis) {
     if (groupOf(t.cls) !== 'O') continue;
     const r = toS(t.box);
-    brackets(c, r.x, r.y, r.w, r.h, Math.min(18 * k, r.w / 3), 1.4 * k, GA + '.8)');
-    c.font = `600 ${14 * k}px Rajdhani`; c.fillStyle = GA + '.95)'; c.textBaseline = 'alphabetic';
+    brackets(c, r.x, r.y, r.w, r.h, Math.min(18 * k, r.w / 3), (nx ? 1 : 1.4) * k, nx ? NX.line + '.6)' : GA + '.8)');
+    c.font = nx ? `500 ${12 * k}px ${NX.font}` : `600 ${14 * k}px Rajdhani`; c.fillStyle = nx ? NX.dim : GA + '.95)';
     c.fillText(`${label(t.cls)} ${t.dist ? '~' + t.dist.toFixed(0) + 'm' : ''}`, r.x + 2 * k, r.y - 7 * k);
   }
-  // alle Kontakte (Personen / Tiere / Fahrzeuge) automatisch markieren
-  const nearest = new Set(contacts.slice().sort((a, b) => (a.dist || 999) - (b.dist || 999)).slice(0, 4).map(t => t.id));
-  for (const t of contacts) {
-    if (target && t.id === target.id) continue;
-    const g = groupOf(t.cls), r = toS(t.box), col = GCOL[g];
-    const full = nearest.has(t.id) || tab === 'scan';
-    glow(GCOLA[g] + '.8)', 6 * k);
-    brackets(c, r.x, r.y, r.w, r.h, Math.min(22 * k, r.w / 2.8), 2.6 * k, col);
-    // Kennzeichnung
-    const l1 = full ? `${t.tag} ${dispLabel(t)}` : t.tag, l2 = full ? `${t.dist ? (t.approx ? '~' : '') + t.dist.toFixed(1) + ' m' : '--'}${t.move && t.move !== 'QUERT' ? ' · ' + shortMove(t.move) : ''}` : '';
-    c.font = `700 ${15 * k}px Rajdhani`; const w1 = c.measureText(l1).width;
-    c.font = `600 ${14 * k}px Rajdhani`; const w2 = l2 ? c.measureText(l2).width : 0;
-    const tw = Math.max(w1, w2) + 14 * k, th = (l2 ? 38 : 22) * k, tx = r.x;
-    let ty = r.y - th - 6 * k;
-    if (ty < 184 * k) ty = Math.max(r.y + 4 * k, 184 * k);   // nicht über Distanzbox/Lagebild
-    c.shadowBlur = 0;
-    c.fillStyle = 'rgba(0,0,0,.62)'; rrect(c, tx, ty, tw, th, 5 * k); c.fill();
-    c.strokeStyle = col; c.lineWidth = 1.3 * k; c.stroke();
-    c.textBaseline = 'middle';
-    c.font = `700 ${15 * k}px Rajdhani`; c.fillStyle = col; c.fillText(l1, tx + 7 * k, ty + 11 * k);
-    if (l2) { c.font = `600 ${14 * k}px Rajdhani`; c.fillStyle = t.move === 'NÄHERT SICH' ? '#ffc23d' : '#e8ffe9'; c.fillText(l2, tx + 7 * k, ty + 27 * k); }
+
+  // Kontakte: Art, Entfernung, Richtung – anonym, ohne Kennung, ohne Verfolgung
+  const byDist = contacts.slice().sort((a, b) => (a.dist || 999) - (b.dist || 999));
+  const near4 = new Set(byDist.slice(0, 4).map(t => t.id));
+  // Beschriftungen dürfen sich nicht überlappen (TACVIS): belegte Flächen merken
+  const placed = nx ? uiRects.slice() : [];
+  const free = (x, y, w, h) => !placed.some(p => x < p.x + p.w && x + w > p.x && y < p.y + p.h && y + h > p.y);
+  if (nx && target && (settings.focusTarget || enhOn)) {
+    const r = toS(target.box);
+    placed.push({ x: r.x + r.w / 2 - 70 * k, y: r.y + r.h + 8 * k, w: 140 * k, h: 16 * k });
   }
-  glow(GA + '.9)', 6 * k);
-
-  if (target) {
-    const r = toS(target.box), lost = target.lost, g = groupOf(target.cls);
-    const TC = GCOL[g] || RED, TCA = GCOLA[g] || 'rgba(255,43,43,';
-    // grüne Aussenklammern
-    const pd = 16 * k;
-    brackets(c, r.x - pd, r.y - pd, r.w + pd * 2, r.h + pd * 2, 30 * k, 2 * k, GA + '.9)');
-    // farbige Innenklammern (Person rot, Tier orange)
-    glow(TCA + '.9)', 8 * k);
-    const col = lost ? TCA + '.45)' : TC;
-    brackets(c, r.x, r.y, r.w, r.h, Math.min(34 * k, r.w / 2.6), 4 * k, col);
-    // Zielkreuz
-    const tx = r.x + r.w / 2, ty = r.y + r.h * 0.42, cs = 16 * k;
-    c.strokeStyle = col; c.lineWidth = 2.5 * k;
-    c.beginPath(); c.moveTo(tx - cs, ty); c.lineTo(tx + cs, ty); c.moveTo(tx, ty - cs); c.lineTo(tx, ty + cs); c.stroke();
-    glow(GA + '.9)', 6 * k);
-
-    // Fokus-Anzeige
-    if (settings.focusTarget || enhOn) {
-      c.font = `700 ${15 * k}px Rajdhani`; c.textAlign = 'left'; c.textBaseline = 'alphabetic';
-      c.fillStyle = lost ? 'rgba(255,194,61,.9)' : G;
-      const fl = (focus.state === 'ZIEL' ? 'AF ZIEL' : 'AF') + (enhOn && settings.sharpen ? ' · SCHARF+' : '') + (lockedId != null ? ' · MANUELL' : ' · AUTO');
-      c.fillText('◉ ' + fl, r.x - pd, Math.max(r.y - pd - 8 * k, 196 * k));
+  // TACVIS: feiner Zielring in der Bildmitte (nur Optik)
+  if (nx) {
+    const rr = Math.min(innerWidth, innerHeight) * 0.36, mx = innerWidth / 2, my = innerHeight / 2;
+    c.strokeStyle = 'rgba(223,234,240,.16)'; c.lineWidth = 1 * k;
+    c.beginPath(); c.arc(mx, my, rr, 0, Math.PI * 2); c.stroke();
+    c.beginPath();
+    for (let a = 0; a < 360; a += 10) {
+      const q = a * Math.PI / 180, l = (a % 90 === 0 ? 12 : 5) * k;
+      c.moveTo(mx + Math.cos(q) * rr, my + Math.sin(q) * rr); c.lineTo(mx + Math.cos(q) * (rr - l), my + Math.sin(q) * (rr - l));
     }
-    // Infobox (im SCAN-Tab zeigt die Liste die Werte)
-    if (tab === 'scan') { c.shadowBlur = 0; c.restore(); return; }
-    const bw = 270 * k, hh = 38 * k, rowH = 30 * k, bh = rowH * 6 + 14 * k;
-    let bx = r.x + r.w + pd + 26 * k;
-    if (bx + bw > innerWidth - 150 * k) bx = r.x - pd - 26 * k - bw;
-    let by = Math.max(188 * k, Math.min(r.y - pd, innerHeight - 160 * k - hh - bh));
-    c.strokeStyle = TC; c.lineWidth = 1.5 * k;
-    c.beginPath(); c.moveTo(r.x + (bx > r.x ? r.w : 0), r.y + 10 * k); c.lineTo(bx + (bx > r.x ? 0 : bw), by + hh / 2); c.stroke();
-    c.fillStyle = 'rgba(30,0,0,.72)'; rrect(c, bx, by, bw, hh, 6 * k); c.fill();
-    glow(TCA + '.8)', 6 * k); c.strokeStyle = TC; c.lineWidth = 2 * k; c.stroke();
-    c.fillStyle = TC; c.font = `700 ${22 * k}px Rajdhani`; c.textBaseline = 'middle';
-    c.fillText(`${target.tag || ''} OBJEKT: ${dispLabel(target)}`, bx + 12 * k, by + hh / 2 + 1 * k);
-    glow(GA + '.8)', 6 * k);
-    const y2 = by + hh + 6 * k;
-    c.fillStyle = 'rgba(0,14,3,.72)'; rrect(c, bx, y2, bw, bh, 6 * k); c.fill();
-    c.strokeStyle = G; c.lineWidth = 2 * k; c.stroke();
-    const rows = [
-      ['DISTANZ:', target.dist ? (target.approx ? '~' : '') + target.dist.toFixed(1) + ' m' : '--'],
-      ['RICHTUNG:', target.brg != null ? `${Math.round(target.brg)}° ${cardinal(target.brg)}` : '--'],
-      ['REL. HÖHE:', target.relH != null ? (target.relH >= 0 ? '+' : '') + target.relH.toFixed(1) + ' m' : '--'],
-      ['SPEED:', target.speed != null ? target.speed.toFixed(1) + ' m/s' : '--'],
-      ['BEWEGUNG:', target.move ? shortMove(target.move) : '--'],
-      ['TRACK:', lost ? 'SUCHE' : 'AKTIV'],
-    ];
-    c.font = `600 ${20 * k}px Rajdhani`;
-    rows.forEach((rw, i) => {
-      const yy = y2 + 7 * k + rowH * i + rowH / 2;
-      c.fillStyle = '#ffffff'; c.textAlign = 'left'; c.fillText(rw[0], bx + 12 * k, yy);
-      c.fillStyle = (i === 5 && lost) || (i === 4 && rw[1] === 'NÄHERT') ? '#ffc23d' : G; c.textAlign = 'right'; c.fillText(rw[1], bx + bw - 12 * k, yy);
-    });
-    c.textAlign = 'left';
-    c.restore();
-  } else {
-    c.restore();
-    if (focus.tap && now - focus.tap.t < 1500) {
-      const a = 1 - (now - focus.tap.t) / 1500, q = 34 * k * (1 + (1 - a) * 0.3);
-      c.strokeStyle = `rgba(255,214,80,${a})`; c.lineWidth = 2 * k; c.strokeRect(focus.tap.x - q, focus.tap.y - q, q * 2, q * 2);
+    c.stroke();
+    c.strokeStyle = 'rgba(223,234,240,.3)'; c.lineWidth = 2 * k;
+    c.beginPath(); c.arc(mx, my, rr + 14 * k, Math.PI * 0.86, Math.PI * 1.14); c.stroke();
+    c.beginPath(); c.arc(mx, my, rr + 14 * k, -Math.PI * 0.14, Math.PI * 0.14); c.stroke();
+  }
+  for (const t of byDist) {
+    const g = groupOf(t.cls), r = toS(t.box), appr = t.move === 'NÄHERT SICH' && g !== 'F';
+    const full = near4.has(t.id) || tab === 'scan';
+    const l1 = dispLabel(t);
+    const l2 = full ? `${t.dist ? (t.approx ? '~' : '') + t.dist.toFixed(1) + ' m' : '--'}${t.move && t.move !== 'QUERT' ? ' · ' + t.move : ''}` : '';
+    if (nx) {
+      const col = appr ? NX.amber : NX.grp[g];
+      const ccx = r.x + r.w / 2;
+      // Peillinie vom eigenen Standort
+      c.strokeStyle = 'rgba(127,216,255,.2)'; c.lineWidth = 1 * k;
+      c.beginPath(); c.moveTo(cx, innerHeight); c.lineTo(ccx, r.y + r.h); c.stroke();
+      // Gestrichelter Erfassungsrahmen + Eckwinkel
+      c.globalAlpha = full ? 0.9 : 0.5; c.strokeStyle = col; c.lineWidth = 1 * k;
+      c.setLineDash([4 * k, 4 * k]); c.strokeRect(r.x, r.y, r.w, r.h); c.setLineDash([]);
+      brackets(c, r.x, r.y, r.w, r.h, Math.min(12 * k, r.w / 3, r.h / 3), 1.8 * k, col);
+      c.globalAlpha = 1;
+      // Beschriftung: oben, sonst unten, sonst nur Kurzform, sonst weglassen (Ring bleibt)
+      c.font = `600 ${12 * k}px ${NX.font}`; const w1 = c.measureText(l1).width;
+      c.font = `500 ${11 * k}px ${NX.font}`; const w2 = l2 ? c.measureText(l2).width : 0;
+      const spots = [];
+      for (const two of l2 ? [true, false] : [false]) {
+        const bw = Math.max(w1, two ? w2 : 0) + 8 * k, bh = (two ? 30 : 16) * k;
+        spots.push({ two, bw, bh, y: r.y - 6 * k - bh }, { two, bw, bh, y: r.y + r.h + 6 * k });
+      }
+      const sp = spots.find(o => o.y > 140 * k && o.y + o.bh < innerHeight - 130 * k && free(ccx - o.bw / 2, o.y, o.bw, o.bh));
+      if (sp) {
+        placed.push({ x: ccx - sp.bw / 2, y: sp.y, w: sp.bw, h: sp.bh });
+        c.textAlign = 'center'; c.textBaseline = 'top';
+        c.shadowColor = 'rgba(0,0,0,.9)'; c.shadowBlur = 4 * k;
+        c.font = `600 ${12 * k}px ${NX.font}`; c.fillStyle = col; c.fillText(l1, ccx, sp.y + 1 * k);
+        if (sp.two) { c.font = `500 ${11 * k}px ${NX.font}`; c.fillStyle = appr ? NX.amber : NX.ice; c.fillText(l2, ccx, sp.y + 16 * k); }
+        c.shadowBlur = 0; c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+      }
+    } else {
+      const col = GCOL[g];
+      glow(GCOLA[g] + '.8)', 6 * k);
+      brackets(c, r.x, r.y, r.w, r.h, Math.min(22 * k, r.w / 2.8), 2.6 * k, col);
+      c.font = `700 ${15 * k}px Rajdhani`; const w1 = c.measureText(l1).width;
+      c.font = `600 ${14 * k}px Rajdhani`; const w2 = l2 ? c.measureText(l2).width : 0;
+      const tw = Math.max(w1, w2) + 14 * k, th = (l2 ? 38 : 22) * k, tx = r.x;
+      let ty = r.y - th - 6 * k;
+      if (ty < 184 * k) ty = Math.max(r.y + 4 * k, 184 * k);
+      c.shadowBlur = 0;
+      c.fillStyle = 'rgba(0,0,0,.62)'; rrect(c, tx, ty, tw, th, 5 * k); c.fill();
+      c.strokeStyle = col; c.lineWidth = 1.3 * k; c.stroke();
+      c.textBaseline = 'middle';
+      c.font = `700 ${15 * k}px Rajdhani`; c.fillStyle = col; c.fillText(l1, tx + 7 * k, ty + 11 * k);
+      if (l2) { c.font = `600 ${14 * k}px Rajdhani`; c.fillStyle = appr ? '#ffc23d' : '#e8ffe9'; c.fillText(l2, tx + 7 * k, ty + 27 * k); }
+      c.textBaseline = 'alphabetic';
     }
-    // Ruhe-Visier in der Mitte
-    const w = 190 * k, h = 230 * k;
-    brackets(c, cx - w / 2, cy - h / 2, w, h, 26 * k, 2 * k, GA + '.75)');
-    c.strokeStyle = GA + '.9)'; c.lineWidth = 2 * k;
-    c.beginPath(); c.moveTo(cx - 12 * k, cy); c.lineTo(cx + 12 * k, cy); c.moveTo(cx, cy - 12 * k); c.lineTo(cx, cy + 12 * k); c.stroke();
+  }
+
+  // Fokuspunkt (nächster Kontakt) – zeigt nur, wo die Kamera scharfstellt
+  if (target && (settings.focusTarget || enhOn)) {
+    const r = toS(target.box), ccx = r.x + r.w / 2, ccy = r.y + r.h * 0.3;
+    const fl = (focus.state === 'ZIEL' ? 'AF' : 'AF·AUTO') + (enhOn && settings.sharpen ? ' · SCHARF+' : '');
+    if (nx) {
+      // Fokus: Eckwinkel aussen, kleines Dreieck oben (anonym, nur Schärfepunkt)
+      const pd = 6 * k, mx = r.x + r.w / 2, pulse = 0.65 + 0.35 * Math.sin(now / 300);
+      brackets(c, r.x - pd, r.y - pd, r.w + 2 * pd, r.h + 2 * pd, Math.min(18 * k, r.w / 2), 2 * k, NX.cyan);
+      c.strokeStyle = NX.cyan; c.globalAlpha = pulse; c.lineWidth = 1.5 * k;
+      c.beginPath(); c.moveTo(mx - 8 * k, r.y + 6 * k); c.lineTo(mx + 8 * k, r.y + 6 * k); c.lineTo(mx, r.y + 18 * k); c.closePath(); c.stroke();
+      c.globalAlpha = 1; c.lineWidth = 1.2 * k;
+      c.beginPath(); c.moveTo(ccx - 10 * k, ccy); c.lineTo(ccx - 4 * k, ccy); c.moveTo(ccx + 4 * k, ccy); c.lineTo(ccx + 10 * k, ccy);
+      c.moveTo(ccx, ccy - 10 * k); c.lineTo(ccx, ccy - 4 * k); c.moveTo(ccx, ccy + 4 * k); c.lineTo(ccx, ccy + 10 * k); c.stroke();
+      c.font = `500 ${11 * k}px ${NX.font}`; c.fillStyle = NX.cyan; c.textAlign = 'center';
+      c.shadowColor = 'rgba(0,0,0,.9)'; c.shadowBlur = 4 * k;
+      let fy = r.y + r.h + pd + 18 * k;
+      const hit = y => uiRects.some(p => mx - 60 * k < p.x + p.w && mx + 60 * k > p.x && y - 12 * k < p.y + p.h && y > p.y);
+      if (hit(fy) || fy > innerHeight - 130 * k) fy = r.y - pd - 8 * k;
+      if (!hit(fy)) c.fillText(fl, mx, fy);
+      c.shadowBlur = 0; c.textAlign = 'left';
+    } else {
+      c.strokeStyle = GA + '.9)'; c.lineWidth = 1.5 * k;
+      c.beginPath(); c.moveTo(ccx - 12 * k, ccy); c.lineTo(ccx + 12 * k, ccy); c.moveTo(ccx, ccy - 12 * k); c.lineTo(ccx, ccy + 12 * k); c.stroke();
+      c.font = `700 ${14 * k}px Rajdhani`; c.fillStyle = G;
+      c.fillText('◉ ' + fl, r.x, r.y + r.h + 18 * k);
+    }
+  }
+  c.restore();
+
+  // Antippen = Fokus-Quadrat
+  if (focus.tap && now - focus.tap.t < 1500) {
+    const a = 1 - (now - focus.tap.t) / 1500, q = 34 * k * (1 + (1 - a) * 0.3);
+    c.strokeStyle = nx ? `rgba(127,216,255,${a})` : `rgba(255,214,80,${a})`; c.lineWidth = (nx ? 1.2 : 2) * k;
+    if (nx) { c.beginPath(); c.arc(focus.tap.x, focus.tap.y, q, 0, Math.PI * 2); c.stroke(); }
+    else c.strokeRect(focus.tap.x - q, focus.tap.y - q, q * 2, q * 2);
+  }
+  // Ruhe-Visier, wenn niemand im Bild ist
+  if (!contacts.length) {
+    if (nx) {
+      c.strokeStyle = NX.line + '.45)'; c.lineWidth = 1 * k; c.setLineDash([2 * k, 7 * k]);
+      c.beginPath(); c.arc(cx, cy, 96 * k, 0, Math.PI * 2); c.stroke(); c.setLineDash([]);
+      c.strokeStyle = NX.cyan; c.lineWidth = 1.5 * k;
+      c.beginPath(); c.moveTo(cx - 16 * k, cy); c.lineTo(cx - 6 * k, cy); c.moveTo(cx + 6 * k, cy); c.lineTo(cx + 16 * k, cy);
+      c.moveTo(cx, cy - 16 * k); c.lineTo(cx, cy - 6 * k); c.moveTo(cx, cy + 6 * k); c.lineTo(cx, cy + 16 * k); c.stroke();
+    } else {
+      const w = 190 * k, h = 230 * k;
+      glow(GA + '.9)', 6 * k);
+      brackets(c, cx - w / 2, cy - h / 2, w, h, 26 * k, 2 * k, GA + '.75)');
+      c.shadowBlur = 0;
+    }
   }
   c.shadowBlur = 0;
 }
@@ -626,42 +680,60 @@ function rollDeg() {
 
 // ------------------------------------------------------------------ Kompassband
 function drawTape() {
-  const c = tctx, w = tape.width / dpr / S, h = tape.height / dpr / S;
+  const c = tctx, w = tape.width / dpr / S, h = tape.height / dpr / S, nx = isTacvis();
   c.setTransform(dpr * S, 0, 0, dpr * S, 0, 0);
   c.clearRect(0, 0, w, h);
-  c.shadowColor = GA + '.9)'; c.shadowBlur = 5;
-  c.strokeStyle = G; c.lineWidth = 2;
-  // Rahmen (Trapez)
-  c.beginPath(); c.moveTo(0, h - 2); c.lineTo(w, h - 2);
-  c.moveTo(12, h - 2); c.lineTo(40, 6); c.lineTo(w - 40, 6); c.lineTo(w - 12, h - 2); c.stroke();
-  const span = 140, ppd = (w - 90) / span, mid = w / 2;
-  c.font = '600 22px Rajdhani'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  const span = nx ? 110 : 140, ppd = (w - 90) / span, mid = w / 2;
+  if (nx) {
+    // TACVIS: feine Grundlinie, dünne Striche, deutsche Himmelsrichtungen
+    c.strokeStyle = 'rgba(223,234,240,.35)'; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(20, 44); c.lineTo(w - 20, 44); c.stroke();
+  } else {
+    c.shadowColor = GA + '.9)'; c.shadowBlur = 5;
+    c.strokeStyle = G; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(0, h - 2); c.lineTo(w, h - 2);
+    c.moveTo(12, h - 2); c.lineTo(40, 6); c.lineTo(w - 40, 6); c.lineTo(w - 12, h - 2); c.stroke();
+  }
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  const CN = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'];
   const start = Math.floor((heading - span / 2) / 5) * 5;
   for (let d = start; d <= heading + span / 2; d += 5) {
     const x = mid + (d - heading) * ppd;
     if (x < 44 || x > w - 44) continue;
     const big = d % 15 === 0;
-    c.strokeStyle = GA + (big ? '1)' : '.7)'); c.lineWidth = big ? 2 : 1.3;
-    c.beginPath(); c.moveTo(x, 8); c.lineTo(x, big ? 24 : 17); c.stroke();
-    if (big && Math.abs(x - mid) > 92) {
-      const n = norm(d);
-      const t = n % 90 === 0 ? ['N', 'E', 'S', 'W'][n / 90] : String(n).padStart(3, '0');
-      c.fillStyle = n % 90 === 0 ? '#ffffff' : '#e8ffe9';
-      c.font = n % 90 === 0 ? '700 28px Rajdhani' : '600 21px Rajdhani';
-      c.fillText(t, x, 46);
+    if (nx) {
+      c.strokeStyle = big ? 'rgba(223,234,240,.6)' : 'rgba(223,234,240,.3)'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(x, 44); c.lineTo(x, big ? 34 : 39); c.stroke();
+      if (big && Math.abs(x - mid) > 80) {
+        const n = norm(d);
+        c.fillStyle = n % 45 === 0 ? '#e6f3f8' : '#8ea7b3';
+        c.font = n % 45 === 0 ? `600 15px ${NX.font}` : `500 13px ${NX.font}`;
+        c.fillText(n % 45 === 0 ? CN[n / 45] : String(n).padStart(3, '0'), x, 60);
+      }
+    } else {
+      c.strokeStyle = GA + (big ? '1)' : '.7)'); c.lineWidth = big ? 2 : 1.3;
+      c.beginPath(); c.moveTo(x, 8); c.lineTo(x, big ? 24 : 17); c.stroke();
+      if (big && Math.abs(x - mid) > 92) {
+        const n = norm(d);
+        const t = n % 90 === 0 ? ['N', 'E', 'S', 'W'][n / 90] : String(n).padStart(3, '0');
+        c.fillStyle = n % 90 === 0 ? '#ffffff' : '#e8ffe9';
+        c.font = n % 90 === 0 ? '700 28px Rajdhani' : '600 21px Rajdhani';
+        c.fillText(t, x, 46);
+      }
     }
   }
-  // Markierungen: Ziel (rot), Wegpunkt (weiss)
+  // Markierungen: Wegpunkt (weiss), Annäherung (bernstein)
   const mark = (brg, col) => {
     let dd = ((brg - heading + 540) % 360) - 180;
     dd = Math.max(-span / 2, Math.min(span / 2, dd));
     const x = mid + dd * ppd;
     c.fillStyle = col; c.shadowColor = col;
-    c.beginPath(); c.moveTo(x, 26); c.lineTo(x - 7, 12); c.lineTo(x + 7, 12); c.closePath(); c.fill();
+    if (nx) { c.beginPath(); c.arc(x, 44, 4, 0, Math.PI * 2); c.fill(); return; }
+    c.beginPath(); c.moveTo(x, 26); c.lineTo(x - 6, 12); c.lineTo(x + 6, 12); c.closePath(); c.fill();
   };
   const wp = activeWp();
   if (wp && hasFix()) mark(geoBearing(ns.lat, ns.lon, wp.lat, wp.lon), '#ffffff');
-  if (target && target.brg != null) mark(target.brg, RED);
+  for (const t of contacts) if (t.move === 'NÄHERT SICH' && t.brg != null && groupOf(t.cls) !== 'F') mark(t.brg, nx ? NX.amber : '#ffc23d');
   c.shadowBlur = 0;
 }
 
@@ -694,7 +766,7 @@ function updateUi(now) {
   if (ns.gyroAge < 0) stat('sImu', '—', 'off');
   else stat('sImu', ns.gyro < 0.25 ? 'STABIL ✓' : ns.gyro < 1 ? 'BEWEGT' : 'UNRUHIG', ns.gyro < 0.25 ? '' : 'warn');
   // Optik / AR / Agent
-  if (cam.state === 'live') stat('sOpt', `LIVE (${cam.label})`);
+  if (cam.state === 'live') stat('sOpt', `${cam.label} · ${sharp.state}`, sharp.state === 'UNSCHARF' ? 'warn' : '');
   else if (cam.state === 'noperm') stat('sOpt', 'KEINE BERECHTIGUNG', 'bad');
   else if (cam.state === 'error') stat('sOpt', 'FEHLER', 'bad');
   else stat('sOpt', 'START …', 'warn');
@@ -714,12 +786,11 @@ function updateUi(now) {
   // Fusszeile
   let mv = 'STILL';
   const spd = ns.spd != null && ns.fixAge < 5000 ? ns.spd : null;
-  if (target && !target.lost) mv = 'TRACKING';
-  else if (target && target.lost) mv = 'SUCHE';
+  if (contacts.some(c => c.move === 'NÄHERT SICH' && groupOf(c.cls) !== 'F')) mv = 'ANNÄHERUNG';
   else if (spd != null && spd > 7) mv = 'FAHRT';
   else if (spd != null && spd > 2.2) mv = 'LAUFEN';
   else if ((spd != null && spd > 0.6) || (ns.lin || 0) > 0.7) mv = 'GEHEN';
-  stat('fMoveT', mv, mv === 'SUCHE' ? 'warn' : '');
+  stat('fMoveT', mv, mv === 'ANNÄHERUNG' ? 'warn' : '');
   stat('fTerrainT', !fix ? 'KEIN FIX' : (ns.alt != null && ns.satUsed >= 4) || (ns.alt != null && !gnssFresh) ? '3D' : '2D', fix ? '' : 'bad');
   const wp = activeWp();
   stat('fDistT', target ? 'AR' : wp ? 'WEGPUNKT' : 'AR');
@@ -749,15 +820,33 @@ function updateUi(now) {
   else if (miniMap.tileOk === 0 && miniMap.tileErr > 3) mi = 'OFFLINE – KEINE KARTE GESPEICHERT';
   else if ((ns.acc || 0) > 30) mi = `ORTUNG UNGENAU ±${Math.round(ns.acc)} m`;
   setTxt($('miniInfo'), mi);
+  if (isTacvis()) {
+    const d0 = new Date();
+    let tk = `CAM_01 · ${cam.h ? (cam.h >= 2160 ? 'UHD' : cam.h + 'p') : '—'} · ${pad(d0.getHours())}:${pad(d0.getMinutes())}:${pad(d0.getSeconds())}   ▸ `;
+    if (!settings.detect) tk += 'ERKENNUNG AUS';
+    else if (det.status !== 'AKTIV') tk += 'KI-ERKENNUNG ' + det.status;
+    else tk += 'ANALYSE AKTIV · ' + (contacts.length ? `${contacts.length} KONTAKT${contacts.length > 1 ? 'E' : ''} IM BILD · LAGE: ${lage.text.replace(/ · /g, ', ')}` : 'KEINE KONTAKTE');
+    const w2 = activeWp(); if (w2 && hasFix()) tk += ` · ${w2.name} ${fmtDist(distTo(w2))}`;
+    setTxt($('ticker'), tk);
+    // Lagebeurteilung: nur eigene Gerätedaten (Ortung, Erkennungssicherheit, Kompass, Akku)
+    const bar = (id, pct, txt) => { const u = $(id); u.style.width = Math.max(0, Math.min(100, pct)) + '%'; u.className = pct >= 60 ? '' : pct >= 30 ? 'warn' : 'bad'; setTxt($(id + 'V'), txt); };
+    const p0 = posNow();
+    bar('aLoc', p0 ? 100 - Math.min(100, p0.acc * 3) : 0, p0 ? `± ${p0.acc.toFixed(1)} m` : 'KEINE');
+    const avg = contacts.length ? contacts.reduce((a, t) => a + (t.score || 0), 0) / contacts.length * 100 : 0;
+    bar('aDet', settings.detect && det.status === 'AKTIV' ? (contacts.length ? avg : 100) : 0, !settings.detect ? 'AUS' : det.status !== 'AKTIV' ? det.status : contacts.length ? `Ø ${Math.round(avg)} %` : 'BEREIT');
+    bar('aShp', cam.state === 'live' ? sharp.score : 0, cam.state !== 'live' ? '—' : sharp.state === 'SCHARF' ? `${sharp.score} %` : sharp.state);
+    const cOk = ns.orientAge >= 0 && ns.orientAge <= 3000;
+    bar('aCmp', !cOk ? 0 : ns.compAcc >= 3 ? 100 : ns.compAcc === 2 ? 60 : 25, !cOk ? 'KEIN SENSOR' : ns.compAcc >= 3 ? 'GUT' : ns.compAcc === 2 ? 'MITTEL' : 'SCHWACH');
+    bar('aBat', ns.bat >= 0 ? ns.bat : 0, ns.bat >= 0 ? ns.bat + ' %' + (ns.chg ? ' ⚡' : '') : '—');
+  }
   const live = $('miniLive');
   if (hasFix() && ns.fixAge < 2500) { setTxt(live.lastChild, 'LIVE'); live.className = ''; }
   else { setTxt(live.lastChild, hasFix() ? Math.round(ns.fixAge / 1000) + ' s' : 'SUCHE'); live.className = 'old'; }
-  const cl = contacts.filter(c => c.lat != null).map(c => ({ lat: c.lat, lon: c.lon, g: groupOf(c.cls), tag: c.tag }));
+  // Personen werden nie auf der Karte eingetragen – nur Tiere und Fahrzeuge
+  const cl = contacts.filter(c => c.lat != null && groupOf(c.cls) !== 'P').map(c => ({ lat: c.lat, lon: c.lon, g: groupOf(c.cls), tag: dispLabel(c) }));
   miniMap.setContacts(cl); if (tab === 'map') bigMap.setContacts(cl);
   if (tab === 'map' || pf.running) updatePrefetch();
-  const tg = target && target.lat != null && !target.lost ? target : null;
-  miniMap.setTarget(tg && tg.lat, tg && tg.lon);
-  if (tab === 'map') bigMap.setTarget(tg && tg.lat, tg && tg.lon);
+
 
   if (tab === 'scan') renderScan(now);
   if (tab === 'track') renderTrack();
@@ -781,7 +870,7 @@ document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () =>
 function renderScan(now) {
   setTxt($('scanFps'), det.status === 'AKTIV' ? `${det.fps.toFixed(1)} B/s · ${Math.round(det.avgMs)} ms · ${det.model}` : det.status);
   const others = tracker.visible(now).filter(t => groupOf(t.cls) === 'O');
-  const row = (t, cls) => `<div class="item${target && t.id === target.id ? ' sel' : ''}" data-id="${t.id}"><span class="t" style="color:${cls}">${t.tag ? t.tag + ' ' : ''}${dispLabel(t)} <small>${Math.round(t.score * 100)}%</small></span><span class="v">${t.dist ? (t.approx ? '~' : '') + t.dist.toFixed(1) + ' m' : '--'} · ${t.brg != null ? Math.round(t.brg) + '°' : ''}${t.move ? ' · ' + t.move : ''}</span></div>`;
+  const row = (t, cls) => `<div class="item"><span class="t" style="color:${cls}">${dispLabel(t)} <small>${Math.round(t.score * 100)}%</small></span><span class="v">${t.dist ? (t.approx ? '~' : '') + t.dist.toFixed(1) + ' m' : '--'} · ${t.brg != null ? Math.round(t.brg) + '°' : ''}${t.move ? ' · ' + t.move : ''}</span></div>`;
   let html = lage.text ? `<div class="item"><span class="t" style="color:#ffd2d2">LAGE: ${lage.text}</span></div>` : '';
   html += contacts.slice().sort((a, b) => (a.dist || 999) - (b.dist || 999)).map(t => row(t, GCOL[groupOf(t.cls)])).join('');
   html += others.map(t => row(t, '#cfeed6')).join('');
@@ -789,10 +878,7 @@ function renderScan(now) {
   const el = $('scanList');
   if (el._h !== html) { el.innerHTML = html; el._h = html; }
 }
-$('scanList').addEventListener('click', (e) => {
-  const it = e.target.closest('.item'); if (!it || !it.dataset.id) return;
-  const t = tracker.get(Number(it.dataset.id)); if (t) lock(t, true);
-});
+
 
 function trackStats() {
   let up = 0, down = 0, ref = null;
@@ -847,7 +933,14 @@ function renderTools() {
 }
 
 let msgTimer = 0;
+const syslog = [];
 function onAgentNote(e, quiet) {
+  // Systemprotokoll (TACVIS): die letzten 6 Meldungen mit Zeitstempel
+  const key = String(e.text).replace(/[\d.]+ Meter/, '').trim();
+  if (syslog[0] && syslog[0].key === key) { syslog[0].n++; syslog[0].e = e; }
+  else { syslog.unshift({ key, n: 1, e }); if (syslog.length > 6) syslog.length = 6; }
+  $('syslogList').innerHTML = syslog.map(({ e: x, n }) => `<div class="${x.level}"><span class="ts">${pad(x.t.getHours())}:${pad(x.t.getMinutes())}:${pad(x.t.getSeconds())}</span>${String(x.text).replace(/[<>&]/g, '').toUpperCase()}${n > 1 ? ' ×' + n : ''}</div>`).join('');
+  if (isTacvis() && !quiet && e.level === 'info') return;   // TACVIS: Infos nur ins Protokoll, Warnungen zusätzlich als Meldung
   const m = $('agentMsg');
   m.textContent = '◆ ' + e.text;
   m.className = 'show ' + (e.level === 'warn' ? 'warn' : e.level === 'bad' ? 'bad' : '');
@@ -871,7 +964,7 @@ function composite(ctx, w, h, withStamp) {
     const d = new Date();
     const txt = `TACVISOR  ${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` +
       (ns.lat != null ? `  |  ${ns.lat.toFixed(6)} N  ${ns.lon.toFixed(6)} E  |  ${Math.round(ns.alt || 0)} m  |  ±${(ns.acc || 0).toFixed(1)} m` : '') +
-      `  |  ${pad(heading, 3)}° ${cardinal(heading)}` + (target && target.dist ? `  |  ${label(target.cls)} ${target.dist.toFixed(1)} m` : '');
+      `  |  ${pad(heading, 3)}° ${cardinal(heading)}`;
     ctx.font = `600 ${fs}px Rajdhani`;
     const tw = ctx.measureText(txt).width;
     ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(12 * k, h - 46 * k, tw + 24 * k, 34 * k);
@@ -880,19 +973,37 @@ function composite(ctx, w, h, withStamp) {
   }
 }
 
-function takePhoto() {
+async function takePhoto() {
   if (!video.videoWidth) { toast('Keine Kamera aktiv'); return; }
-  const cv = document.createElement('canvas');
-  let w, h;
-  if (settings.photoHud) { w = Math.min(2560, Math.round(innerWidth * dpr)); h = Math.round(w * innerHeight / innerWidth); }
-  else { w = video.videoWidth; h = video.videoHeight; }
-  cv.width = w; cv.height = h;
-  const ctx = cv.getContext('2d');
-  if (settings.photoHud) composite(ctx, w, h, true); else ctx.drawImage(video, 0, 0, w, h);
-  const b64 = cv.toDataURL('image/jpeg', 0.92).split(',')[1];
-  const name = N.savePhoto(b64);
-  flash();
-  if (name) { toast('Foto gespeichert: Bilder/TacVisor/' + name); N.vibrate(30); }
+  const sharpOk = await waitSharp(900);    // KI wartet kurz auf ein scharfes Bild
+  flash(); N.vibrate(30);
+  const saved = [];
+  // 1) Original in voller Sensor-Auflösung (mit Autofokus der Kamera)
+  if (cam.imageCapture) {
+    try {
+      let opts = {};
+      try {
+        const pc = await cam.imageCapture.getPhotoCapabilities();
+        if (pc.imageWidth && pc.imageWidth.max) opts = { imageWidth: pc.imageWidth.max, imageHeight: pc.imageHeight.max };
+      } catch (e) {}
+      const blob = await cam.imageCapture.takePhoto(opts);
+      const n = N.savePhoto(await blobToB64(blob));
+      if (n) saved.push(n);
+    } catch (e) {}
+  }
+  if (!saved.length) {            // Ersatz: aktuelles Kamerabild in Stream-Auflösung
+    const cv = document.createElement('canvas'); cv.width = video.videoWidth; cv.height = video.videoHeight;
+    cv.getContext('2d').drawImage(video, 0, 0);
+    const n = N.savePhoto(cv.toDataURL('image/jpeg', 0.95).split(',')[1]); if (n) saved.push(n);
+  }
+  // 2) zusätzlich mit HUD-Einblendung
+  if (settings.photoHud) {
+    const w = Math.min(2560, Math.round(innerWidth * dpr)), h = Math.round(w * innerHeight / innerWidth);
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    composite(cv.getContext('2d'), w, h, true);
+    const n = N.savePhoto(cv.toDataURL('image/jpeg', 0.92).split(',')[1]); if (n) saved.push(n);
+  }
+  if (saved.length) toast(`Foto gespeichert: Bilder/TacVisor (${saved.length === 2 ? 'Original + HUD' : 'Original'})`);
   else agent.note('bad', 'Foto konnte nicht gespeichert werden');
 }
 function flash() {
@@ -910,12 +1021,18 @@ function startVideo() {
   if (typeof MediaRecorder === 'undefined') { toast('Video wird auf diesem Gerät nicht unterstützt'); return; }
   const types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   const mime = types.find(t => MediaRecorder.isTypeSupported(t)) || '';
-  const w = 1280, h = Math.round(w * innerHeight / innerWidth / 2) * 2;
-  rec.canvas = document.createElement('canvas'); rec.canvas.width = w; rec.canvas.height = h;
-  rec.ctx = rec.canvas.getContext('2d');
-  composite(rec.ctx, w, h, true);
-  const stream = rec.canvas.captureStream(30);
-  try { rec.mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6000000 } : {}); }
+  let stream, bps;
+  if (settings.videoHud) {         // mit HUD: Bildschirminhalt in Full HD
+    const w = 1920, h = Math.round(w * innerHeight / innerWidth / 2) * 2;
+    rec.canvas = document.createElement('canvas'); rec.canvas.width = w; rec.canvas.height = h;
+    rec.ctx = rec.canvas.getContext('2d');
+    composite(rec.ctx, w, h, true);
+    stream = rec.canvas.captureStream(30); bps = 12000000;
+  } else {                         // Standard: Kamerabild direkt in voller Auflösung (bis 4K)
+    rec.canvas = null; rec.ctx = null;
+    stream = cam.stream; bps = (cam.h || 0) >= 2000 ? 40000000 : (cam.h || 0) >= 1000 ? 16000000 : 8000000;
+  }
+  try { rec.mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: bps } : {}); }
   catch (e) { toast('Videoaufnahme nicht möglich'); return; }
   rec.name = N.videoStart(rec.mr.mimeType || mime || 'video/webm');
   if (!rec.name) { toast('Video-Datei konnte nicht angelegt werden'); rec.mr = null; return; }
@@ -930,7 +1047,7 @@ function startVideo() {
   rec.mr.start(1000);
   rec.on = true; rec.start = Date.now();
   N.vibrate(30);
-  agent.note('info', 'Videoaufnahme gestartet');
+  agent.note('info', `Videoaufnahme gestartet (${settings.videoHud ? 'mit HUD, 1080p' : 'Kamerabild ' + (cam.label || '')})`);
 }
 function stopVideo() {
   if (!rec.on) return;
@@ -949,15 +1066,16 @@ function addPoint(type, lat, lon, alt, extra = '') {
   return p;
 }
 
-$('bPhoto').onclick = takePhoto;
+$('bPhoto').onclick = () => { takePhoto(); };
 $('bVideo').onclick = () => (rec.on ? stopVideo() : startVideo());
 $('fRec').onclick = () => (rec.on ? stopVideo() : startVideo());
 $('bMarker').onclick = () => {
   if (!hasFix()) { toast('Kein GPS-Fix – Marker nicht möglich'); return; }
-  const list = contacts.filter(c => c.lat != null);
+  // Marker nur für Tiere und Fahrzeuge – Standorte von Personen werden nie gespeichert
+  const list = contacts.filter(c => c.lat != null && groupOf(c.cls) !== 'P');
   if (list.length) {
-    for (const c of list) addPoint('marker', c.lat, c.lon, ns.alt != null ? ns.alt + (c.relH || 0) : null, ` ${c.tag} ${dispLabel(c)}`);
-    agent.note('ok', `${list.length} Marker gesetzt: ${lage.text || list.map(c => c.tag).join(', ')}`, true);
+    for (const c of list) addPoint('marker', c.lat, c.lon, ns.alt != null ? ns.alt + (c.relH || 0) : null, ` ${dispLabel(c)}`);
+    agent.note('ok', `${list.length} Marker gesetzt: ${list.map(c => dispLabel(c)).join(', ')}`, true);
   } else {
     const p = addPoint('marker', ns.lat, ns.lon, ns.alt);
     agent.note('info', `Kein Ziel erfasst – Marker ${p.name} an eigener Position gesetzt`);
@@ -977,7 +1095,7 @@ $('bFull').onclick = () => {
 };
 $('zIn').onclick = (e) => { e.stopPropagation(); miniMap.zoom(1); glMini.setZoom(glMini.zoom + 1); };
 $('zOut').onclick = (e) => { e.stopPropagation(); miniMap.zoom(-1); glMini.setZoom(glMini.zoom - 1); };
-$('fDet').onclick = () => { settings.detect = !settings.detect; save('tv.settings', settings); syncSettingsUi(); if (settings.detect) initDetector(false); else { det.close(); target = null; lockedId = null; } };
+$('fDet').onclick = () => { settings.detect = !settings.detect; save('tv.settings', settings); syncSettingsUi(); if (settings.detect) initDetector(false); else { det.close(); target = null; } };
 $('fDist').onclick = () => setTab('track');
 
 $('tToggle').onclick = () => { const on = !ns.trk; N.setTracking(on); agent.note('info', on ? 'Track-Aufzeichnung gestartet (läuft auch im Hintergrund)' : 'Track-Aufzeichnung gestoppt', true); };
@@ -1127,9 +1245,13 @@ $('oTorch').onclick = async () => {
   try { await cam.track.applyConstraints({ advanced: [{ torch: !torchOn }] }); torchOn = !torchOn; }
   catch (e) { toast('Licht wird von dieser Kamera nicht unterstützt'); }
 };
+let zoomAF = 0;
 $('oZoom').oninput = async (e) => {
   const v = Number(e.target.value);
   try { await cam.track.applyConstraints({ advanced: [{ zoom: v }] }); zoomFactor = v / (cam.minZoom || 1); } catch (x) {}
+  // nach dem Zoomen neu scharfstellen
+  clearTimeout(zoomAF);
+  zoomAF = setTimeout(() => { sharp.reset(); refocus(); }, 250);
 };
 $('oCopy').onclick = () => {
   if (ns.lat == null) return;
@@ -1153,15 +1275,24 @@ document.querySelectorAll('[data-set]').forEach(el => el.addEventListener('chang
   if (k === 'rate' || k === 'thresh') v = Number(v);
   settings[k] = v; save('tv.settings', settings);
   if (k === 'res') startCamera();
-  if (k === 'detect') { if (v) initDetector(false); else { det.close(); target = null; lockedId = null; } }
+  if (k === 'detect') { if (v) initDetector(false); else { det.close(); target = null; } }
   if (k === 'model') { det.close(); initDetector(false); }
   if (k === 'rate') det.interval = 1000 / v;
   if (k === 'mapLayer' || k === 'mapTint' || k === 'googleKey') applyMapLayer();
+  if (k === 'theme') applyTheme();
 }));
+
+function applyTheme() {
+  const nx = isTacvis();
+  document.body.classList.toggle('theme-tacvis', nx);
+  setTxt(document.querySelector('#brand .sub'), nx ? 'TACVIS · KI-SYSTEM' : 'AR – SCAN – TRACK – NAV');
+  layout();
+  if (typeof miniMap !== 'undefined') { miniMap.refresh(); bigMap.refresh(); }
+}
 
 function applyEco(on) {
   det.interval = 1000 / settings.rate * (on ? 3 : 1);
-  if (settings.res !== '720') startCamera();
+  if (settings.res !== '1080') startCamera();
 }
 
 // ------------------------------------------------------------------ Lebenszyklus
@@ -1207,18 +1338,19 @@ function frame(now) {
     else if (now - det.lastResultAt > 1500 && det.status === 'AKTIV') updateTargets(now);
   }
   updateFocus(now);
+  if (cam.state === 'live') sharp.measure(video, target ? target.box : null, now);
   // Optik-Aufbereitung (GPU): Ziel schärfen, Hintergrund abdunkeln
   const wantEnh = (settings.sharpen || settings.dimBg) && cam.state === 'live' && enh && enh.ok;
   if (wantEnh) {
     const rois = [];
-    if (target && !target.lost) rois.push(target.box);
+    if (target) rois.push(target.box);
     for (const t of contacts) if (rois.length < 4 && (!target || t.id !== target.id) && groupOf(t.cls) !== 'F') rois.push(t.box);
-    if (newFrame || rois.length) enhOn = enh.render(video, rois, { sharpIn: settings.sharpen ? 1.8 : 0, sharpOut: settings.sharpen ? 0.35 : 0, dim: settings.dimBg ? 0.32 : 0 }) || (enhOn && !newFrame);
+    if (newFrame || rois.length) enhOn = enh.render(video, rois, Object.assign(settings.sharpen ? sharp.boost() : { sharpIn: 0, sharpOut: 0 }, { dim: settings.dimBg ? 0.32 : 0 })) || (enhOn && !newFrame);
   } else enhOn = false;
   if (document.body.classList.contains('enh') !== enhOn) document.body.classList.toggle('enh', enhOn);
   if (now - (frame._tr || 0) > 500) { frame._tr = now; updateTrail(); }
   drawAR(now);
-  if (now - lastTape > 33) { lastTape = now; drawTape(); setTxt($('headTxt'), `${pad(Math.round(norm(heading)) % 360, 3)}° ${cardinal(heading)}`); }
+  if (now - lastTape > 33) { lastTape = now; drawTape(); setTxt($('headTxt'), `${pad(Math.round(norm(heading)) % 360, 3)}° ${isTacvis() ? ['N','NO','O','SO','S','SW','W','NW'][Math.round(norm(heading) / 45) % 8] : cardinal(heading)}`); }
   if (rec.on && rec.ctx) composite(rec.ctx, rec.canvas.width, rec.canvas.height, true);
   if (now - lastUi > 200) { lastUi = now; updateUi(now); }
   if (now - lastAgent > 1000) { lastAgent = now; try { agent.tick(); } catch (e) { console.error(e); } }
@@ -1240,7 +1372,7 @@ enh = new Enhancer(enhCv);
 const glMini = new GoogleLive($('mini'), { zoom: 17, type: 'k', reloadM: 18 });
 const glBig = new GoogleLive($('pMap'), { zoom: 17, type: 'h', interactive: true, reloadM: 40 });
 if (!enh.ok) agent.note('warn', 'GPU-Bildaufbereitung nicht verfügbar – Originalbild wird gezeigt');
-layout();
+applyTheme();
 syncSettingsUi();
 applyMapLayer();
 miniMap.setPoints(points, activeWpId); bigMap.setPoints(points, activeWpId);
@@ -1251,4 +1383,4 @@ startCamera();
 if (settings.detect) initDetector(false);
 setTimeout(hideSplash, 3500);
 requestAnimationFrame(frame);
-window.__tv = () => ({ trailN: trail.length, trailEnd: trail[trail.length - 1], trailStart: trail[0], pos: posNow(), mapC: miniMap.ok && miniMap.map.getCenter(), mapZ: miniMap.ok && miniMap.map.getZoom(), lage: lage.text, contacts: contacts.map(c => [c.tag, dispLabel(c), c.dist && +c.dist.toFixed(1), c.move]), primary: target && target.tag, species: species.status, det: det.status, delegate: det.delegate, model: det.model, err: det.error, fps: det.fps, ms: det.avgMs, res: det.results.map(r => [r.cls, +r.score.toFixed(2), Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]) });
+window.__tv = () => ({ sharp: [sharp.state, sharp.score, +sharp.motion.toFixed(1)], trailN: trail.length, trailEnd: trail[trail.length - 1], trailStart: trail[0], pos: posNow(), mapC: miniMap.ok && miniMap.map.getCenter(), mapZ: miniMap.ok && miniMap.map.getZoom(), lage: lage.text, contacts: contacts.map(c => [groupOf(c.cls), dispLabel(c), c.dist && +c.dist.toFixed(1), c.move]), nearest: target && dispLabel(target), species: species.status, det: det.status, delegate: det.delegate, model: det.model, err: det.error, fps: det.fps, ms: det.avgMs, res: det.results.map(r => [r.cls, +r.score.toFixed(2), Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]) });
