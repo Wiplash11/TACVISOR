@@ -2,12 +2,14 @@ package ch.tacvisor.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
 import android.view.Window;
@@ -22,6 +24,12 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+
+import com.google.android.gms.common.api.ResolvableApiException;
+import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.LocationSettingsRequest;
+import com.google.android.gms.location.Priority;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -39,10 +47,13 @@ public class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
     private static final String START = "https://" + HOST + "/web/index.html";
     private static final int REQ = 42;
+    private static final int REQ_LOCATION = 43;
 
     private FrameLayout root;
     private WebView web;
     private Bridge bridge;
+    private boolean asking = false;          // Berechtigungs-Abfrage ist offen
+    private boolean locationOffered = false; // pro Start nur einmal fragen
 
     @Override
     protected void onCreate(Bundle b) {
@@ -179,6 +190,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ Berechtigungen
 
     void askPermissions() {
+        if (asking) return;                    // Android zeigt nur eine Abfrage gleichzeitig
         List<String> need = new ArrayList<>();
         need.add(Manifest.permission.CAMERA);
         need.add(Manifest.permission.ACCESS_FINE_LOCATION);
@@ -190,6 +202,7 @@ public class MainActivity extends Activity {
         if (missing.isEmpty()) {
             onPermissionsReady();
         } else {
+            asking = true;
             requestPermissions(missing.toArray(new String[0]), REQ);
         }
     }
@@ -197,14 +210,34 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         super.onRequestPermissionsResult(code, perms, res);
-        if (code == REQ) onPermissionsReady();
+        if (code != REQ) return;
+        asking = false;
+        onPermissionsReady();
     }
 
     private void onPermissionsReady() {
         SensorHub hub = SensorHub.get(this);
         hub.start();
-        if (hub.hasLocationPermission()) VisorService.start(this);
+        if (hub.hasLocationPermission()) { VisorService.start(this); offerLocation(); }
         if (web != null) web.evaluateJavascript("window.TV && TV.onPermissions && TV.onPermissions()", null);
+    }
+
+    /**
+     * Standort erlaubt, aber am Handy ausgeschaltet: Android-Abfrage "Standort einschalten?" zeigen.
+     * Selbst einschalten darf eine App den Standort nicht.
+     */
+    private void offerLocation() {
+        if (locationOffered || SensorHub.get(this).isLocationEnabled()) return;
+        locationOffered = true;
+        LocationRequest req = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000).build();
+        LocationServices.getSettingsClient(this)
+                .checkLocationSettings(new LocationSettingsRequest.Builder().addLocationRequest(req).setAlwaysShow(true).build())
+                .addOnFailureListener(this, e -> {
+                    try {
+                        if (e instanceof ResolvableApiException) ((ResolvableApiException) e).startResolutionForResult(this, REQ_LOCATION);
+                        else startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));   // ohne Google-Dienste
+                    } catch (Exception x) { Log.w("TacVisor", "Standort-Abfrage", x); }
+                });
     }
 
     // ------------------------------------------------------------------ Lebenszyklus

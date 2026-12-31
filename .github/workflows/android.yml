@@ -1,5 +1,7 @@
 # TacVisor – baut die Android-APK automatisch und veröffentlicht sie unter "Releases".
 # Startet bei jedem Hochladen (alle Branches) oder von Hand: Actions → Android APK → Run workflow.
+# Ein Release gibt es nur vom Hauptzweig, mit dem Text aus RELEASE_NOTES.md. Andere Branches liefern die APK
+# als Artifact, damit unter "latest" immer die freigegebene Version liegt.
 
 name: Android APK
 
@@ -88,17 +90,24 @@ jobs:
           path: TacVisor.apk
           if-no-files-found: error
 
+      - name: Versionsname lesen
+        id: ver
+        run: echo "name=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" app/build.gradle)" >> "$GITHUB_OUTPUT"
+
       - name: APK als Release veröffentlichen (direkt am Handy ladbar)
+        if: github.ref_name == github.event.repository.default_branch
         uses: softprops/action-gh-release@v3
         with:
           tag_name: build-${{ github.run_number }}
-          name: TacVisor Build ${{ github.run_number }}
+          name: TacVisor ${{ steps.ver.outputs.name }}
+          body_path: RELEASE_NOTES.md
           target_commitish: ${{ github.sha }}
           make_latest: true
           fail_on_unmatched_files: true
           files: TacVisor.apk
 
       - name: Download-Link
+        if: github.ref_name == github.event.repository.default_branch
         run: |
           echo "### ✅ APK fertig" >> "$GITHUB_STEP_SUMMARY"
           echo "Am Handy öffnen: https://github.com/${{ github.repository }}/releases/tag/build-${{ github.run_number }}" >> "$GITHUB_STEP_SUMMARY"

@@ -13,7 +13,12 @@ void main(){
 }`;
 
 const FS = `
+// highp: mediump hat auf vielen Handys nur 10 Bit und kann die Pixel eines UHD-Bilds nicht einzeln treffen
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D tex;
 uniform vec2 px;         // Abtastschritt (an Bildschirmauflösung angepasst)
 uniform vec4 rois[4];    // Zielboxen in Textur-Koordinaten (x0,y0,x1,y1)

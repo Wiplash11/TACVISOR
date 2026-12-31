@@ -27,7 +27,7 @@ KI-Objekterkennung und einem internen KI-Agenten, der alle Systeme aktiv hält.
   als Name `.github/workflows/android.yml` eintippen und den Inhalt dieser Datei einfügen.
 
 **Schritt 3 – APK holen:** Der Build startet automatisch (Tab **Actions**, ca. 5 Min.).
-Danach rechts unter **Releases** → neuester „TacVisor Build“ → `TacVisor.apk` am Handy antippen und installieren
+Danach rechts unter **Releases** → neuestes Release (Latest) → `TacVisor.apk` am Handy antippen und installieren
 („Installation aus unbekannten Quellen“ erlauben). Beim ersten Start Kamera, Standort und Benachrichtigungen erlauben.
 
 Updates: Jede neue APK hat dieselbe Signatur und installiert sich über die alte. Neuer Build jederzeit:
@@ -36,7 +36,7 @@ Updates: Jede neue APK hat dieselbe Signatur und installiert sich über die alte
 ## Funktionen
 | Bereich | Umsetzung |
 |---|---|
-| **VISOR** | Live-Kamera (bis 4K), Fadenkreuz, Distanzbox, künstlicher Horizont, Ziel-Klammern, Ziel-Infobox (Distanz, Richtung, rel. Höhe, Speed, Track) |
+| **VISOR** | Live-Kamera immer in höchster Auflösung (bis 4K/UHD), Dauer-Autofokus auch beim Zoomen, gestrichelte Erfassungsrahmen, Distanz und Bewegung je Kontakt (nähert sich / entfernt sich / quert / steht) |
 | **Objekt-Erkennung** | On-Device-KI (EfficientDet-Lite0, 80 Objektklassen wie Person, Hund, Auto, Velo), läuft offline; Ziel antippen = erfassen |
 | **Distanz (AR)** | Aus Objektgrösse, Kamera-Sichtfeld und Neigung geschätzt (~ = unsicher, z. B. Objekt angeschnitten) |
 | **GNSS** | GPS, Galileo, GLONASS (und BeiDou) gleichzeitig – Android kombiniert alle Systeme automatisch. Anzeige der Satelliten je System im Fix, Signalstärke, Position, Höhe, Genauigkeit, 2D/3D |
@@ -51,14 +51,16 @@ Updates: Jede neue APK hat dieselbe Signatur und installiert sich über die alte
 | **Tierart** | Tiere werden zusätzlich genauer bestimmt (z. B. Fuchs, Reh/Hirsch, Wildschwein, Hund, Katze, Greifvogel) |
 | **Karte LIVE (Standard)** | **Google Maps LIVE** – Satellitenbild in der Minikarte, Hybrid-Karte im MAP-Tab (offizielle Google-Einbettung, kein API-Schlüssel nötig). Dreht mit der Blickrichtung, der rote Pfeil wird zwischen den Aktualisierungen in Echtzeit aus dem GPS nachgeführt. „● LIVE“ zeigt die Aktualität der Ortung. Knöpfe **Google Maps** und **Google Earth** öffnen die Position in den Google-Apps |
 | **Offline automatisch** | Ohne Netz schaltet die Karte automatisch auf die gespeicherte swisstopo-Karte (inkl. Spur und Wegpunkten) und zurück, sobald wieder online. Weitere Quellen: swisstopo Karte/Luftbild, Google Satellit/Karte/Gelände (mit eigenem API-Schlüssel), OpenTopoMap, OSM. Minikarte antippen = Google LIVE ↔ Offline-Karte |
-| **Ziel scharf** | Autofokus und Belichtung der Kamera auf das Ziel (Oberkörper/Gesicht), Nachführung bei Bewegung; Antippen ins Bild = dort scharfstellen; GPU-Nachschärfung im Zielbereich (Kantenschärfe ca. +80 %), Hintergrund leicht abgedunkelt |
+| **Flüssiges Bild** | Das Kamerabild läuft in Full HD mit 30 Bildern/s und wird direkt vom System angezeigt. Beim Schwenken ruhen Nachschärfung, Schärfemessung und Fokus-Eingriffe, die KI-Erkennung rechnet in einem eigenen Thread. In EINST. lässt sich „Maximal bis UHD“ wählen (kann ruckeln). Fotos nutzen immer die volle Sensorauflösung |
+| **Immer scharf** | Hält man das Handy ruhig, misst der Fokus-Agent (`focus.js`) laufend die Schärfe: Bei Unschärfe und nach jedem Zoom startet er den Autofokus neu. Hilft das nicht, oder beim Antippen, sucht er selbst die schärfste Linsenstellung (nur wenn die Kamera manuellen Fokus erlaubt). Fotos warten bis zu 0,9 s auf ein scharfes Bild. Digitales Nachschärfen hebt nur vorhandene Kanten hervor, es erzeugt keine zusätzliche Auflösung |
+| **Standort sofort** | Nach der Freigabe startet die Ortung ohne weiteres Zutun, auch bei jedem späteren Start. Bis zum ersten Fix wird die letzte bekannte Position gezeigt. Ist der Standort am Handy ausgeschaltet, fragt Android einmal, ob er eingeschaltet werden soll |
 | **FOTO / VIDEO** | Mit HUD-Einblendung und Datenstempel → Galerie (Bilder/Filme › TacVisor) |
 | **MARKER / WEGPUNKT** | Marker = berechnete Position des erfassten Ziels; Wegpunkt = eigene Position |
 | **TOOLS** | Agent-Protokoll, Lagebericht (gesprochen), Licht, Zoom, Neigung, Luftdruck, Akku-Temperatur |
-| **EINST.** | Sprache, KI an/aus, Auto-Erfassung, Vibration, Auflösung, Erkennungsrate/-schwelle, Kartenquelle |
+| **EINST.** | Thema (TACVIS/NEON), KI an/aus, Vibration, Auflösung, Erkennungsrate/-schwelle, Kartenquelle |
 
 ## Datenschutz
-Keine Gesichtserkennung, keine Identifizierung von Personen. Die KI erkennt nur Objektarten (Person, Tierart, Fahrzeug). Alle Analysen laufen auf dem Gerät.
+Keine Gesichtserkennung, keine Identifizierung und keine Verfolgung von Personen: keine Kennungen, kein Zielaufschalten, Personen werden nie auf der Karte oder als Marker gespeichert – angezeigt wird nur, ob sich jemand nähert oder entfernt. Die KI erkennt nur Objektarten (Person, Tierart, Fahrzeug). Alle Analysen laufen auf dem Gerät.
 
 ## Google-Karten (optional)
 In der Google Cloud Console ein Projekt anlegen, die **Map Tiles API** aktivieren, einen API-Schlüssel erstellen und unter EINST. eintragen (Google verlangt ein Abrechnungskonto; es gibt ein monatliches Gratiskontingent). Google-Kacheln werden gemäss Google-Bedingungen nicht offline gespeichert.
@@ -75,7 +77,7 @@ Läuft jede Sekunde (Oberfläche) bzw. alle 15 s (Hintergrunddienst) und handelt
 - Hintergrunddienst weg → neu starten; Oberfläche abgestürzt → automatisch neu aufbauen
 - Akku ≤ 20 % oder Gerät heiss → Sparmodus (720p, KI-Rate ⅓), danach automatisch zurück
 - Akku ≤ 7 % während Video → Aufnahme sichern
-- Ziel verloren / wieder erfasst, Wegpunkt erreicht → Sprachmeldung
+- Ziel verloren / wieder erfasst, Wegpunkt erreicht → Meldung im Systemprotokoll
 - Bildschirm bleibt an; Track-Aufzeichnung per Vordergrunddienst + WakeLock
 
 Hinweis: Die Objekterkennung ist ein neuronales Netz; der Agent selbst arbeitet regelbasiert auf dem Gerät
@@ -83,7 +85,7 @@ Hinweis: Die Objekterkennung ist ein neuronales Netz; der Agent selbst arbeitet 
 
 ## Technik
 Java (Android SDK 35, minSdk 26, AGP 8.7.3, Gradle 8.9) + HUD als Web-Oberfläche in einer WebView
-(`app/src/main/assets/web`). Sensoren, GNSS, Track, Speichern und Sprachausgabe nativ (`ch.tacvisor.app`).
+(`app/src/main/assets/web`). Sensoren, GNSS, Track, Speichern und Vibration nativ (`ch.tacvisor.app`).
 Die KI-Modelle (EfficientDet-Lite2/Lite0, Tierart-Klassifikator) werden beim Build automatisch geladen; ein Reservemodell liegt fest im Projekt.
 
 Im Browser testbar: `assets/web` per lokalem Webserver öffnen (`?demo` zeigt eine Test-Erkennung).
@@ -94,3 +96,12 @@ Im Browser testbar: `assets/web` per lokalem Webserver öffnen (`?demo` zeigt ei
 - Fokuspunkt-Steuerung hängt vom Handy ab; unterstützt die Kamera sie nicht, bleibt Dauer-Autofokus + digitale Nachschärfung aktiv (Anzeige „AF“ statt „AF ZIEL“). Für maximale Details in EINST. 4K wählen.
 - Google Maps LIVE braucht Internet; offline übernimmt die gespeicherte swisstopo-Karte (vorab mit „Gebiet offline speichern“ laden).
 - Signaturschlüssel liegt öffentlich im Repo → nur für private Nutzung, nicht für den Play Store.
+
+
+Der KI-Agent spricht nicht: alle Meldungen erscheinen still als Text im Systemprotokoll und als kurze Einblendung.
+
+## Optik: TACVIS und NEON
+
+In EINST. → *Thema* wählbar. **TACVIS** (Standard) ist eine kühle KI-System-Optik: Systemprotokoll, Sensoren und Lagebeurteilung (Ortung, Erkennungssicherheit, Kompass, Akku – nur eigene Gerätedaten) links, runde Live-Karte rechts, Laufzeile mit Kamera, Auflösung und Uhrzeit, feiner Zielring. **NEON** ist die ursprüngliche grüne Optik. Das Layout passt sich jedem Seitenverhältnis an (Handy 16:9 bis 21:9, Tablet 4:3).
+
+Schriften: Rajdhani, IBM Plex Mono, Space Grotesk – alle unter SIL Open Font License 1.1.

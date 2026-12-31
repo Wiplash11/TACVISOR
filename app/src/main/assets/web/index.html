@@ -55,8 +55,18 @@
 
   <div id="battery"><span id="batPct">--%</span><div class="bat"><div id="batFill"></div></div></div>
   <div id="topline"></div>
+  <div id="ticker"></div>
+  <div id="syslog"><div class="sh">SYSTEMPROTOKOLL</div><div id="syslogList"></div></div>
 
   <!-- Statuspanel links -->
+  <div id="assess">
+    <div class="sh">LAGEBEURTEILUNG</div>
+    <div class="ar"><b>ORTUNG</b><i><u id="aLoc"></u></i><span id="aLocV">—</span></div>
+    <div class="ar"><b>ERKENNUNG</b><i><u id="aDet"></u></i><span id="aDetV">—</span></div>
+    <div class="ar"><b>SCHÄRFE</b><i><u id="aShp"></u></i><span id="aShpV">—</span></div>
+    <div class="ar"><b>KOMPASS</b><i><u id="aCmp"></u></i><span id="aCmpV">—</span></div>
+    <div class="ar"><b>AKKU</b><i><u id="aBat"></u></i><span id="aBatV">—</span></div>
+  </div>
   <div id="status" class="panel">
     <div class="row"><svg><use href="#i-sat"/></svg><b>GPS:</b><span id="sGps">SUCHE</span></div>
     <div class="row"><svg><use href="#i-ring"/></svg><b>GALILEO:</b><span id="sGal">—</span></div>
@@ -116,7 +126,7 @@
   <section id="pScan" class="sheet side hidden">
     <h2>SCAN · ERKANNTE OBJEKTE <small id="scanFps"></small></h2>
     <div id="scanList" class="list"></div>
-    <div class="hint">Objekt antippen = als Ziel erfassen</div>
+    <div class="hint">Anonym: nur Art, Entfernung und Richtung – keine Kennung, keine Verfolgung. Antippen im Bild = dort scharfstellen.</div>
   </section>
 
   <section id="pTrack" class="sheet hidden">
@@ -186,26 +196,26 @@
     <h2>EINSTELLUNGEN</h2>
     <div class="grid2">
       <div>
-        <label class="set"><span>Sprachausgabe Agent</span><input type="checkbox" data-set="speech"></label>
         <label class="set"><span>Objekt-Erkennung (KI)</span><input type="checkbox" data-set="detect"></label>
-        <label class="set"><span>Ziel automatisch erfassen</span><input type="checkbox" data-set="autoLock"></label>
-        <label class="set"><span>Vibration bei Zielerfassung</span><input type="checkbox" data-set="haptic"></label>
-        <label class="set"><span>Foto mit HUD-Einblendung</span><input type="checkbox" data-set="photoHud"></label>
+                <label class="set"><span>Vibration bei Annäherung</span><input type="checkbox" data-set="haptic"></label>
+        <label class="set"><span>Foto: zusätzlich mit HUD</span><input type="checkbox" data-set="photoHud"></label>
+        <label class="set"><span>Video mit HUD (sonst 4K-Kamerabild)</span><input type="checkbox" data-set="videoHud"></label>
         <label class="set"><span>Kompass: geografisch Nord</span><input type="checkbox" data-set="trueNorth"></label>
-        <label class="set"><span>Autofokus auf Ziel</span><input type="checkbox" data-set="focusTarget"></label>
-        <label class="set"><span>Ziel digital nachschärfen</span><input type="checkbox" data-set="sharpen"></label>
+        <label class="set"><span>Autofokus auf nächsten Kontakt</span><input type="checkbox" data-set="focusTarget"></label>
+        <label class="set"><span>Digital nachschärfen</span><input type="checkbox" data-set="sharpen"></label>
         <label class="set"><span>Hintergrund abdunkeln</span><input type="checkbox" data-set="dimBg"></label>
         <label class="set"><span>Minikarte dreht mit</span><input type="checkbox" data-set="mapRotate"></label>
       </div>
       <div>
-        <label class="set"><span>Kamera-Auflösung</span><select data-set="res"><option value="4k">4K</option><option value="1080">1080p</option><option value="720">720p</option></select></label>
+        <label class="set"><span>Optik (Aussehen)</span><select data-set="theme"><option value="tacvis">TACVIS</option><option value="neon">NEON</option></select></label>
+        <label class="set"><span>Kamera-Auflösung</span><select data-set="res"><option value="auto">Flüssig (empfohlen)</option><option value="4k">Maximal bis UHD (kann ruckeln)</option><option value="1080">1080p</option><option value="720">720p</option></select></label>
         <label class="set"><span>Erkennungsrate</span><select data-set="rate"><option value="15">15 /s</option><option value="10">10 /s</option><option value="5">5 /s</option><option value="2">2 /s</option></select></label>
         <label class="set"><span>Erkennungs-Schwelle</span><select data-set="thresh"><option value="0.35">niedrig</option><option value="0.45">mittel</option><option value="0.6">hoch</option></select></label>
         <label class="set"><span>Kartenquelle</span><select data-set="mapLayer"><option value="google_live">Google Maps LIVE</option><option value="swisstopo">swisstopo Karte</option><option value="swissimage">swisstopo Luftbild</option><option value="google_sat">Google Satellit</option><option value="google_map">Google Karte</option><option value="google_terrain">Google Gelände</option><option value="otm">OpenTopoMap</option><option value="osm">OpenStreetMap</option></select></label>
         <label class="set"><span>KI-Modell</span><select data-set="model"><option value="auto">Auto (Agent wählt)</option><option value="lite2">Genau (Lite2)</option><option value="lite0">Schnell (Lite0)</option></select></label>
         <label class="set"><span>Karte grün einfärben</span><input type="checkbox" data-set="mapTint"></label>
         <label class="set"><span>Google API-Schlüssel</span><input type="password" data-set="googleKey" placeholder="optional (Map Tiles API)" autocomplete="off"></label>
-        <div class="privacy">Datenschutz: keine Gesichtserkennung, keine Identifizierung von Personen. Erkannt werden nur Objektarten (Person, Tier, Fahrzeug). Alle Analysen laufen auf dem Gerät.</div>
+        <div class="privacy">Datenschutz: keine Gesichtserkennung, keine Identifizierung und keine Verfolgung von Personen. Angezeigt werden nur Art, Entfernung und ob sich jemand nähert oder entfernt; Standorte von Personen werden nie gespeichert. Alles läuft auf dem Gerät.</div>
         <div class="about" id="about">TacVisor</div>
       </div>
     </div>

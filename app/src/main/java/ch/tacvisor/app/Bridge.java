@@ -10,7 +10,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
-import android.speech.tts.TextToSpeech;
 import android.util.Base64;
 import android.util.SizeF;
 import android.webkit.JavascriptInterface;
@@ -26,23 +25,14 @@ public class Bridge {
 
     private final MainActivity act;
     private final SensorHub hub;
-    private TextToSpeech tts;
-    private boolean ttsReady = false;
     private MediaSaver.Handle video;
 
     Bridge(MainActivity a) {
         act = a;
-        hub = SensorHub.get(a);
-        tts = new TextToSpeech(a.getApplicationContext(), status -> {
-            if (status == TextToSpeech.SUCCESS) {
-                int r = tts.setLanguage(Locale.GERMAN);
-                ttsReady = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED;
-            }
-        });
+        hub = SensorHub.get(a);   // keine Sprachausgabe: der KI-Agent arbeitet still
     }
 
     void shutdown() {
-        try { if (tts != null) tts.shutdown(); } catch (Exception ignored) { }
         if (video != null) { MediaSaver.close(act, video); video = null; }
     }
 
@@ -59,7 +49,6 @@ public class Bridge {
             o.put("sdk", Build.VERSION.SDK_INT);
             o.put("device", Build.MANUFACTURER + " " + Build.MODEL);
             o.put("cam", hasCamera());
-            o.put("tts", ttsReady);
             float[] fov = cameraFov();
             o.put("hfov", fov[0]);
             o.put("vfov", fov[1]);
@@ -180,10 +169,6 @@ public class Bridge {
 
     // ---------------------------------------------------------------- Ausgabe
 
-    @JavascriptInterface
-    public void speak(String text) {
-        if (tts != null && ttsReady) tts.speak(text, TextToSpeech.QUEUE_ADD, null, "tv" + System.nanoTime());
-    }
 
     @JavascriptInterface
     public void vibrate(int ms) {

@@ -10,8 +10,8 @@ android {
         applicationId 'ch.tacvisor.app'
         minSdk 26
         targetSdk 35
-        versionCode 14
-        versionName '1.4'
+        versionCode 20
+        versionName '1.10'
     }
 
     // Fester Schlüssel: jede neue APK lässt sich über die alte installieren.
@@ -48,4 +48,9 @@ android {
         // Modell und WASM nicht komprimieren (schneller laden)
         noCompress 'tflite', 'wasm'
     }
+}
+
+dependencies {
+    // nur für die Android-Abfrage "Standort einschalten?"
+    implementation 'com.google.android.gms:play-services-location:21.3.0'
 }
