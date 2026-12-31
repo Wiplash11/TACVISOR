@@ -15,9 +15,8 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:Rajdh
 button{font-family:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
 
 #video{position:fixed;inset:0;width:100vw;height:100vh;object-fit:cover;background:#020a03}
-#enh{position:fixed;inset:0;width:100vw;height:100vh;display:none}
-body.enh #enh{display:block}
-body.enh #video{opacity:0}
+#enh{position:fixed;inset:0;width:100vw;height:100vh;opacity:0;pointer-events:none}
+body.enh #enh{opacity:1;transition:opacity .2s}
 #ar{position:fixed;inset:0;width:100vw;height:100vh}
 #bezel{position:fixed;inset:3px;border:2px solid var(--g);border-radius:26px;box-shadow:var(--glow),inset 0 0 14px rgba(61,255,110,.35);pointer-events:none;z-index:5}
 
@@ -55,7 +54,7 @@ svg{width:24px;height:24px;color:var(--g);filter:drop-shadow(0 0 3px rgba(61,255
 #topline::after{right:0;border-right:2px solid var(--g);border-top-right-radius:18px}
 
 /* ---------- Panels ---------- */
-.panel{background:var(--bg);border:2px solid var(--g);border-radius:12px;box-shadow:var(--glow),inset 0 0 16px rgba(61,255,110,.2);backdrop-filter:blur(1px)}
+.panel{background:var(--bg);border:2px solid var(--g);border-radius:12px;box-shadow:var(--glow),inset 0 0 16px rgba(61,255,110,.2);}
 .row{display:flex;align-items:center;gap:10px;font-size:21px;font-weight:600;white-space:nowrap}
 .row b{font-weight:600;color:#fff}
 .row span{color:var(--g);text-shadow:var(--tglow)}

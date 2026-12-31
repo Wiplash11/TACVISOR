@@ -68,6 +68,8 @@ export const HEIGHTS = {
   'cell phone': 0.15, umbrella: 1.0, elephant: 3.0, giraffe: 4.5, zebra: 1.4, skateboard: 0.15, 'sports ball': 0.22,
 };
 
+const WORKER_TIMEOUT = 25000;
+
 export class Detector {
   constructor() {
     this.status = 'AUS';     // AUS | LÄDT | AKTIV | FEHLER
@@ -84,6 +86,40 @@ export class Detector {
     this._fpsCount = 0; this._fpsT = performance.now();
     this.threshold = 0.45;
     this.failures = 0;
+    // Hintergrund-Thread: Erkennung blockiert die Bildschirm-Aktualisierung nicht mehr
+    this.worker = null; this.mode = '';      // 'worker' | 'main'
+    this.busy = false; this.busyAt = 0; this._fresh = null; this._seq = 0; this._wait = new Map();
+    this.noWorker = /noworker/.test(location.search);
+  }
+
+  _call(msg, transfer, timeout = WORKER_TIMEOUT) {
+    const id = ++this._seq; msg.id = id;
+    return new Promise((res) => {
+      const to = setTimeout(() => { this._wait.delete(id); res({ ok: false, error: 'Zeitüberschreitung' }); }, timeout);
+      this._wait.set(id, (d) => { clearTimeout(to); res(d); });
+      this.worker.postMessage(msg, transfer || []);
+    });
+  }
+
+  _startWorker() {
+    if (this.worker) return true;
+    if (this.noWorker || typeof Worker === 'undefined' || typeof createImageBitmap === 'undefined') return false;
+    try {
+      this.worker = new Worker(new URL('detect-worker.js', import.meta.url), { type: 'module' });
+      this.worker.onmessage = (ev) => {
+        const d = ev.data;
+        if (d.type === 'detect') this._onResult(d);
+        const cb = this._wait.get(d.id); if (cb) { this._wait.delete(d.id); cb(d); }
+      };
+      this.worker.onerror = (e) => { this.error = 'Worker: ' + (e && e.message || 'Fehler'); if (this.mode === 'worker') { this.failures = 99; this.status = 'FEHLER'; } this._killWorker(); };
+      return true;
+    } catch (e) { this.worker = null; return false; }
+  }
+  _killWorker() {
+    try { this.worker && this.worker.terminate(); } catch (e) {}
+    this.worker = null; this.busy = false;
+    for (const cb of this._wait.values()) cb({ ok: false, error: 'Worker beendet' });
+    this._wait.clear();
   }
 
   async init(threshold = 0.2, preferCpu = false, prefer = 'lite2') {
@@ -91,12 +127,31 @@ export class Detector {
     this.close();
     this.status = 'LÄDT';
     this.threshold = threshold;
+    const delegates = preferCpu ? ['CPU'] : ['GPU', 'CPU'];
+    const models = prefer === 'lite0' ? MODELS.lite0 : [...MODELS.lite2, ...MODELS.lite0];
+    const setModel = (model) => {
+      this.modelKey = /lite2/.test(model) ? 'lite2' : 'lite0';
+      this.model = (this.modelKey === 'lite2' ? 'EfficientDet-Lite2' : 'EfficientDet-Lite0') + (/_q/.test(model) ? ' (Reserve)' : /^https/.test(model) ? ' (online)' : '');
+    };
+    // 1) bevorzugt im Hintergrund-Thread
+    if (this._startWorker()) {
+      const base = new URL('./', location.href).href;
+      const r = await this._call({ type: 'init', base, models, delegates, threshold });
+      if (r && r.ok) {
+        this.mode = 'worker'; this.base = base;
+        this.delegate = r.delegate; setModel(r.model);
+        this.status = 'AKTIV'; this.error = ''; this.failures = 0;
+        return true;
+      }
+      this.workerError = (r && r.error) || '';
+      console.warn('KI-Worker nicht verfügbar, Rückfall auf Haupt-Thread:', this.workerError);
+      this._killWorker();
+    }
+    // 2) Rückfall: wie bisher im Haupt-Thread
     try {
       const vision = await import('./lib/vision_bundle.mjs');
       const fileset = await vision.FilesetResolver.forVisionTasks(new URL('lib/wasm', location.href).href);
       this.vision = vision; this.fileset = fileset;
-      const delegates = preferCpu ? ['CPU'] : ['GPU', 'CPU'];
-      const models = prefer === 'lite0' ? MODELS.lite0 : [...MODELS.lite2, ...MODELS.lite0];
       let lastErr = null;
       for (const delegate of delegates) {
         for (const model of models) {
@@ -105,9 +160,9 @@ export class Detector {
               baseOptions: { modelAssetPath: model, delegate },
               scoreThreshold: threshold, maxResults: 20, runningMode: 'VIDEO',
             });
+            this.mode = 'main';
             this.delegate = delegate;
-            this.modelKey = /lite2/.test(model) ? 'lite2' : 'lite0';
-            this.model = (this.modelKey === 'lite2' ? 'EfficientDet-Lite2' : 'EfficientDet-Lite0') + (/_q/.test(model) ? ' (Reserve)' : /^https/.test(model) ? ' (online)' : '');
+            setModel(model);
             this.status = 'AKTIV';
             this.error = '';
             this.failures = 0;
@@ -126,27 +181,67 @@ export class Detector {
 
   setThreshold(t) {
     this.threshold = t;
+    if (this.worker) { this.worker.postMessage({ type: 'threshold', value: t }); return; }
     try { this.det && this.det.setOptions({ scoreThreshold: t }); } catch (e) {}
   }
 
+  _stats(now, dt) {
+    this.avgMs = this.avgMs ? this.avgMs * 0.9 + dt * 0.1 : dt;
+    this.lastResultAt = now;
+    this._fpsCount++;
+    if (now - this._fpsT > 1000) { this.fps = this._fpsCount * 1000 / (now - this._fpsT); this._fpsCount = 0; this._fpsT = now; }
+    this.failures = 0;
+  }
+
+  _onResult(d) {
+    this.busy = false;
+    if (this.status !== 'AKTIV' || this.mode !== 'worker') return;
+    if (!d.results) {
+      this.failures++; this.error = d.error || 'Fehler';
+      if (this.failures > 5) this.status = 'FEHLER';
+      return;
+    }
+    this.results = d.results;
+    this._fresh = d.results;
+    this._stats(performance.now(), d.ms || 0);
+  }
+
+  async _send(video, now) {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    // Verkleinertes Bild genügt (Modell-Eingang 320–448 px) und spart Kopierzeit
+    const sc = Math.min(1, 640 / Math.max(vw, vh));
+    const bw = Math.max(1, Math.round(vw * sc)), bh = Math.max(1, Math.round(vh * sc));
+    let bmp;
+    try { bmp = await createImageBitmap(video, { resizeWidth: bw, resizeHeight: bh, resizeQuality: 'low' }); }
+    catch (e) { this.busy = false; return; }
+    if (!this.worker || this.status !== 'AKTIV') { bmp.close(); this.busy = false; return; }
+    this.worker.postMessage({ type: 'detect', bitmap: bmp, ts: Math.round(now), sx: vw / bw, sy: vh / bh }, [bmp]);
+  }
+
+  /** Liefert neue Ergebnisse, sobald welche vorliegen (sonst null). Blockiert im Worker-Modus nie. */
   run(video, now) {
-    if (!this.det || this.status !== 'AKTIV') return null;
+    if (this.status !== 'AKTIV') return null;
+    if (this.mode === 'worker') {
+      if (this.busy && now - this.busyAt > 3000) { this.busy = false; this.failures++; if (this.failures > 5) this.status = 'FEHLER'; }
+      if (!this.busy && now - this.lastRun >= this.interval && video && video.readyState >= 2 && video.videoWidth) {
+        this.lastRun = now; this.busy = true; this.busyAt = now;
+        this._send(video, now);
+      }
+      const f = this._fresh; this._fresh = null;
+      return f;
+    }
+    if (!this.det) return null;
     if (now - this.lastRun < this.interval) return null;
     if (!video || video.readyState < 2 || !video.videoWidth) return null;
     this.lastRun = now;
     const t = performance.now();
     try {
       const r = this.det.detectForVideo(video, now);
-      const dt = performance.now() - t;
-      this.avgMs = this.avgMs ? this.avgMs * 0.9 + dt * 0.1 : dt;
       this.results = (r.detections || []).map(d => {
         const b = d.boundingBox, c = d.categories[0] || {};
         return { cls: c.categoryName || '?', score: c.score || 0, x: b.originX, y: b.originY, w: b.width, h: b.height };
       });
-      this.lastResultAt = now;
-      this._fpsCount++;
-      if (t - this._fpsT > 1000) { this.fps = this._fpsCount * 1000 / (t - this._fpsT); this._fpsCount = 0; this._fpsT = t; }
-      this.failures = 0;
+      this._stats(now, performance.now() - t);
       return this.results;
     } catch (e) {
       this.failures++;
@@ -159,6 +254,8 @@ export class Detector {
   close() {
     try { this.det && this.det.close(); } catch (e) {}
     this.det = null;
+    if (this.worker) this.worker.postMessage({ type: 'close' });
+    this.busy = false; this._fresh = null;
     if (this.status !== 'LÄDT') this.status = 'AUS';
     this.results = [];
   }
@@ -171,7 +268,12 @@ function iou(a, b) {
   return i / (a.w * a.h + b.w * b.h - i + 1e-6);
 }
 
-/** Ordnet Erkennungen über die Zeit stabilen IDs zu und glättet die Boxen. */
+const K = ['x', 'y', 'w', 'h'];
+
+/** Ordnet Erkennungen über die Zeit stabilen IDs zu und glättet die Boxen.
+ *  box  = gefilterte Messung (springt im Erkennungstakt)
+ *  rbox = Anzeige-Box: wird in jedem Bild weich nachgeführt und anhand der Bewegung vorausgesagt
+ *  alpha = Ein-/Ausblendung (0…1) */
 export class Tracker {
   constructor() { this.tracks = []; this.nextId = 1; }
 
@@ -182,33 +284,75 @@ export class Tracker {
       let best = null, bestScore = 0;
       for (const t of free) {
         if (t.cls !== d.cls) continue;
-        const s = iou(t.box, d);
-        const cd = Math.hypot((t.box.x + t.box.w / 2) - (d.x + d.w / 2), (t.box.y + t.box.h / 2) - (d.y + d.h / 2));
+        // mit vorausgesagter Position vergleichen: schnelle Ziele bleiben zuverlässiger zugeordnet
+        const p = this.predict(t, now);
+        const s = Math.max(iou(t.box, d), iou(p, d));
+        const cd = Math.hypot((p.x + p.w / 2) - (d.x + d.w / 2), (p.y + p.h / 2) - (d.y + d.h / 2));
         const near = cd < Math.max(d.w, d.h) * 0.6 ? 0.2 : 0;
         if (s + near > bestScore && (s > 0.1 || near)) { best = t; bestScore = s + near; }
       }
       if (best) {
         free.delete(best);
-        const a = 0.55;
-        for (const k of ['x', 'y', 'w', 'h']) best.box[k] = best.box[k] * (1 - a) + d[k] * a;
+        const dt = Math.max(30, now - best.last);
+        // Messung glätten: kleine Zitterbewegungen stärker dämpfen, echte Bewegungen schnell übernehmen
+        const jump = Math.hypot((best.box.x + best.box.w / 2) - (d.x + d.w / 2), (best.box.y + best.box.h / 2) - (d.y + d.h / 2)) / Math.max(1, Math.max(d.w, d.h));
+        const a = jump < 0.04 ? 0.35 : jump < 0.15 ? 0.55 : 0.75;
+        const nb = {};
+        for (const k of K) nb[k] = best.box[k] * (1 - a) + d[k] * a;
+        const v = best.vel || { x: 0, y: 0, w: 0, h: 0 };
+        if (dt < 600) for (const k of K) v[k] = v[k] * 0.6 + ((nb[k] - best.box[k]) / dt) * 0.4;
+        else for (const k of K) v[k] = 0;
+        best.vel = v;
+        best.box = nb;
         best.score = d.score; best.last = now; best.hits++;
       } else if (!createMin || d.score >= createMin(d.cls)) {
-        this.tracks.push({ id: this.nextId++, cls: d.cls, box: { x: d.x, y: d.y, w: d.w, h: d.h }, score: d.score, first: now, last: now, hits: 1, hist: [] });
+        this.tracks.push({ id: this.nextId++, cls: d.cls, box: { x: d.x, y: d.y, w: d.w, h: d.h }, vel: { x: 0, y: 0, w: 0, h: 0 }, score: d.score, first: now, last: now, hits: 1, hist: [], alpha: 0 });
       }
     }
     this.tracks = this.tracks.filter(t => now - t.last < 2000);
+  }
+
+  /** vorausgesagte Box zum Zeitpunkt now (höchstens 160 ms weit, damit nichts überschiesst) */
+  predict(t, now) {
+    const v = t.vel, dt = Math.min(160, Math.max(0, now - t.last));
+    if (!v) return t.box;
+    return { x: t.box.x + v.x * dt, y: t.box.y + v.y * dt, w: Math.max(2, t.box.w + v.w * dt), h: Math.max(2, t.box.h + v.h * dt) };
+  }
+
+  /** pro Bildschirm-Bild aufrufen: Anzeige-Boxen und Einblendung weich nachführen */
+  animate(now, dt) {
+    const a = 1 - Math.exp(-dt / 70), fa = 1 - Math.exp(-dt / 110);
+    for (const t of this.tracks) {
+      const p = this.predict(t, now);
+      if (!t.rbox) t.rbox = { x: p.x, y: p.y, w: p.w, h: p.h };
+      else for (const k of K) t.rbox[k] += (p[k] - t.rbox[k]) * a;
+      const age = now - t.last;
+      const want = t.hits >= 2 ? (age < 350 ? 1 : Math.max(0, 1 - (age - 350) / 250)) : 0;
+      t.alpha = (t.alpha || 0) + (want - (t.alpha || 0)) * fa;
+    }
   }
 
   visible(now, maxAge = 600) { return this.tracks.filter(t => now - t.last < maxAge && t.hits >= 2); }
   get(id) { return this.tracks.find(t => t.id === id); }
 }
 
-/** Bestimmt die Tierart in einem Bildausschnitt (ImageNet, 1000 Klassen). Keine Gesichtserkennung. */
+/** Bestimmt die Tierart in einem Bildausschnitt (ImageNet, 1000 Klassen). Keine Gesichtserkennung.
+ *  Läuft – wenn möglich – im selben Hintergrund-Thread wie die Objekterkennung. */
 export class SpeciesClassifier {
-  constructor() { this.cls = null; this.status = 'AUS'; this.canvas = document.createElement('canvas'); this.canvas.width = this.canvas.height = 224; }
-  async init(fileset, vision) {
+  constructor() { this.cls = null; this.status = 'AUS'; this.canvas = document.createElement('canvas'); this.canvas.width = this.canvas.height = 224; this.det = null; this.busy = false; }
+  async init(fileset, vision, det) {
     if (this.status === 'LÄDT' || this.cls) return;
     this.status = 'LÄDT';
+    if (det && det.mode === 'worker' && det.worker) {
+      const r = await det._call({ type: 'initClassifier', base: det.base, classifier: CLASSIFIER });
+      if (r && r.ok) { this.det = det; this.cls = 'worker'; this.status = 'AKTIV'; return; }
+      // Rückfall: Haupt-Thread
+      try {
+        vision = await import('./lib/vision_bundle.mjs');
+        fileset = await vision.FilesetResolver.forVisionTasks(new URL('lib/wasm', location.href).href);
+      } catch (e) { this.status = 'FEHLER'; return; }
+    }
+    if (!fileset || !vision) { this.status = 'FEHLER'; return; }
     for (const delegate of ['CPU']) for (const m of CLASSIFIER) {
       try {
         this.cls = await vision.ImageClassifier.createFromOptions(fileset, { baseOptions: { modelAssetPath: m, delegate }, maxResults: 5, runningMode: 'IMAGE' });
@@ -217,21 +361,32 @@ export class SpeciesClassifier {
     }
     this.status = 'FEHLER';
   }
-  /** box in Video-Pixeln → {species, score, raw} oder null */
+  _pick(cats) {
+    for (const k of cats) {
+      const sp = speciesFromImagenet(k.categoryName, k.index);
+      if (sp && k.score > 0.12) return { species: sp, score: k.score, raw: k.categoryName };
+    }
+    return { species: null, score: 0, raw: cats[0] ? cats[0].categoryName : '' };
+  }
+  /** box in Video-Pixeln → {species, score, raw} oder null (im Worker-Modus als Promise) */
   classify(video, box) {
     if (!this.cls) return null;
     const c = this.canvas.getContext('2d');
     const side = Math.max(box.w, box.h) * 1.1, cx = box.x + box.w / 2, cy = box.y + box.h / 2;
     c.fillStyle = '#000'; c.fillRect(0, 0, 224, 224);
     c.drawImage(video, cx - side / 2, cy - side / 2, side, side, 0, 0, 224, 224);
+    if (this.cls === 'worker') {
+      if (this.busy || !this.det.worker) return null;
+      this.busy = true;
+      return createImageBitmap(this.canvas)
+        .then(bmp => this.det._call({ type: 'classify', bitmap: bmp }, [bmp], 5000))
+        .then(r => (r && r.cats ? this._pick(r.cats) : null))
+        .catch(() => null)
+        .finally(() => { this.busy = false; });
+    }
     try {
       const r = this.cls.classify(this.canvas);
-      const cats = (r.classifications && r.classifications[0] && r.classifications[0].categories) || [];
-      for (const k of cats) {
-        const sp = speciesFromImagenet(k.categoryName, k.index);
-        if (sp && k.score > 0.12) return { species: sp, score: k.score, raw: k.categoryName };
-      }
-      return { species: null, score: 0, raw: cats[0] ? cats[0].categoryName : '' };
+      return this._pick((r.classifications && r.classifications[0] && r.classifications[0].categories) || []);
     } catch (e) { return null; }
   }
 }

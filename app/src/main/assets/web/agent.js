@@ -69,9 +69,11 @@ export class Agent {
       // adaptive Rate: Erkennung darf das Bild nicht ruckeln lassen
       const base = 1000 / s.rate * (this.eco ? 3 : 1);
       if (d.status === 'AKTIV' && d.avgMs > 0) {
-        if (d.avgMs > base * 0.75) {
-          d.interval = Math.min(1000, Math.max(base, d.avgMs * 1.6));
-          if (!this.throttled && this.can('thr', 30000)) { this.throttled = true; this.note('info', `Erkennung angepasst auf ${(1000 / d.interval).toFixed(1)} Bilder/s (Gerätelast)`); }
+        // höchstens rund 40 % Auslastung, beim Schwenken noch weniger: das Kamerabild hat Vorrang
+        const want = Math.min(1000, Math.max(base, d.avgMs * 2.5, a.moving ? 300 : 0));
+        if (want > base) {
+          d.interval = want;
+          if (!a.moving && !this.throttled && this.can('thr', 30000)) { this.throttled = true; this.note('info', `Erkennung angepasst auf ${(1000 / d.interval).toFixed(1)} Bilder/s (Gerätelast)`); }
         } else {
           d.interval = base;
           this.throttled = false;
@@ -90,15 +92,12 @@ export class Agent {
     } else if (ns.perm) {
       const lost = ns.fixAge < 0 || ns.fixAge > 15000;
       if (lost && this.uptime > 25000 && this.can('gps', 30000)) {
-        this.repairs++;
-        if (!this.gpsLost) this.note('warn', 'GPS-Fix verloren – Empfänger neu gestartet');
-        else this.note('info', 'Suche weiter Satelliten – Empfänger erneut gestartet');
+        // Startet nur neu, wenn der Empfänger wirklich steht. Eine laufende Satellitensuche abzubrechen,
+        // würde den ersten Fix immer wieder hinauszögern (entscheidet SensorHub).
+        if (!this.gpsLost) this.note('info', 'Standort: suche Satelliten');
         this.gpsLost = true;
         N.restartGps();
       } else if (!lost && ns.fixAge > 6000 && this.uptime > 20000 && this.can('gpsstall', 20000)) {
-        // Echtzeit sicherstellen: Positionsdaten stocken (> 6 s) → Empfänger auffrischen
-        this.repairs++;
-        this.note('info', 'GPS-Daten stocken – Empfänger aufgefrischt');
         N.restartGps();
       } else if (!lost && this.gpsLost) {
         this.gpsLost = false;
@@ -166,12 +165,12 @@ export class Agent {
 
     // ---------- Bildaufbereitung (Schärfe) & Bildrate
     if (a.enh && a.enh.lost && this.can('enhlost', 30000)) this.note('warn', 'GPU-Bildaufbereitung unterbrochen – Originalbild aktiv');
-    if (a.enhOn && a.perf.fps < 18 && this.uptime > 15000) {
+    if (a.enhOn && a.perf.fps < (s.res === 'auto' ? 40 : 18) && this.uptime > (s.res === 'auto' ? 5000 : 15000)) {
       if (!this.slowSince) this.slowSince = Date.now();
-      else if (Date.now() - this.slowSince > 5000) {
+      else if (Date.now() - this.slowSince > (s.res === 'auto' ? 1500 : 5000)) {
         this.slowSince = 0;
         a.reduceEnhance();
-        this.note('info', 'Bildaufbereitung reduziert – Anzeige bleibt flüssig');
+        this.note('info', 'Nachschärfung reduziert – Kamerabild bleibt flüssig');
       }
     } else this.slowSince = 0;
 

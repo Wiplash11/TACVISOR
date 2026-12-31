@@ -44,6 +44,7 @@ export class Sharpness {
     this.gray = new Float32Array(SW * SH);
     this.prev = null;
     this.point = { x: 0.5, y: 0.5 };   // Messort (0..1), folgt dem Fokuspunkt
+    this.mean = 0;
     this.value = 0; this.edge = 0; this.contrast = 0;
     this.ref = 0;          // beste Kantenenergie der letzten Sekunden (langsam abklingend)
     this.score = 0;        // 0..100 für die Anzeige
@@ -87,7 +88,7 @@ export class Sharpness {
     this.motion = this.motion * 0.5 + moved / m * 50;
     this.moving = this.motion > 35;
 
-    this.value = r.value; this.edge = r.edge; this.contrast = r.contrast;
+    this.mean = r.mean; this.value = r.value; this.edge = r.edge; this.contrast = r.contrast;
     this.ref = Math.max(r.value, this.ref * 0.975, 0.5);
     const drop = r.value / this.ref;          // Einbruch gegenüber zuletzt
 
@@ -117,6 +118,9 @@ export class Sharpness {
     if (Math.hypot(x - this.point.x, y - this.point.y) < 0.02) return;
     this.point = { x, y }; this.ref = 0; this.blurSince = 0;
   }
+
+  /** Handy wird bewegt: nicht messen (kostet Zeit, und Bewegungsunschärfe sagt nichts über den Fokus). */
+  pause() { this.state = 'BEWEGUNG'; this.moving = true; this.blurSince = 0; this.ref = 0; this.prev = null; this.motion = 0; }
 
   // Neu beginnen (z. B. nach Zoom oder Kamerawechsel)
   reset() { this.ref = 0; this.prev = null; this.motion = 0; this.blurSince = 0; this.state = 'MISST'; }

@@ -15,12 +15,13 @@ const FORCE_CPU = /cpu/.test(location.search);
 
 // ------------------------------------------------------------------ Einstellungen
 const DEFAULTS = { detect: true, haptic: true, photoHud: true, videoHud: false, theme: 'tacvis', trueNorth: true,
-  res: '4k', rate: '10', thresh: '0.45', mapLayer: 'google_live', overlay: true,
+  res: 'auto', rate: '10', thresh: '0.45', mapLayer: 'google_live', overlay: true,
   focusTarget: true, sharpen: true, dimBg: false, mapRotate: true, model: 'auto', mapTint: true, googleKey: '' };
 function load(k, d) { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } }
 function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 const settings = Object.assign({}, DEFAULTS, load('tv.settings', {}));
 if (settings.theme === 'nexus') settings.theme = 'tacvis';   // alte Bezeichnung übernehmen
+if (!load('tv.resAuto', false)) { save('tv.resAuto', true); if (settings.res === '4k') { settings.res = 'auto'; save('tv.settings', settings); } }   // 1.10: flüssig geht vor UHD
 delete settings.speech;                                         // Sprachausgabe gibt es nicht mehr
 settings.rate = Number(settings.rate); settings.thresh = Number(settings.thresh);
 let points = load('tv.points', []);           // Wegpunkte + Marker
@@ -29,13 +30,14 @@ let activeWpId = load('tv.activeWp', null);
 // ------------------------------------------------------------------ Zustand
 const video = $('video'), ar = $('ar'), actx = ar.getContext('2d');
 const enhCv = $('enh');
-let enh = null, enhOn = false, enhMax = 3840;   // enhMax: grösste Breite der Bildaufbereitung (0 = aus)
+let enh = null, enhOn = false, enhMax = load('tv.enhOff', false) ? 0 : 3840;   // enhMax: grösste Breite der Bildaufbereitung (0 = aus)
 const sharp = new Sharpness();   // Schärfe-Messung
 const perf = { fps: 60, frames: 0, t: performance.now(), slowSince: 0 };
 const focus = { supported: null, lastAt: 0, lastX: -1, lastY: -1, tid: null, state: 'AUTO', tap: null };
 const tape = $('tape'), tctx = tape.getContext('2d');
 const af = new FocusAgent({ track: () => cam.state === 'live' ? cam.track : null, caps: () => cam.caps || {}, sharp, busy: () => rec.on });
-let S = 1, W = 1280, H = 720, dpr = 1;
+let S = 1, W = 1280, H = 720, dpr = 1, adpr = 1;
+let headTgt = 0, pitchS = 0, rollS = 0, lastFrameT = 0, frameDt = 16;   // Sensorwerte, pro Bild weich nachgeführt
 let ns = {};
 let info = nativeInfo();
 let heading = 0, headingInit = false;
@@ -57,9 +59,10 @@ const app = {
   onAgentNote, perf, focus,
   get enh() { return enh; }, get enhOn() { return enhOn; },
   sharp,
-  af, ensureResolution,
+  af, ensureResolution, get moving() { return motionNow.on; },
   // Zu langsam: erst Full HD, dann Nachschärfung ganz aus – das Originalbild bleibt in voller Auflösung
-  reduceEnhance() { if (enhMax > 1920) enhMax = 1920; else enhMax = 0; sizeEnh(); },
+  // Im flüssigen Modus sofort ganz aus, auch für die nächsten Starts (bis der Schalter neu gesetzt wird)
+  reduceEnhance() { if (settings.res === 'auto') { enhMax = 0; save('tv.enhOff', true); } else if (enhMax > 1920) enhMax = 1920; else enhMax = 0; sizeEnh(); },
   get contacts() { return contacts; }, get lage() { return lage; },
   checkMap() { return checkMap(); },
   useFastModel() { det.close(); return initDetector(false, 'lite0'); },
@@ -76,7 +79,8 @@ function layout() {
   hud.style.setProperty('--s', S);
   hud.style.setProperty('--W', W + 'px');
   hud.style.width = W + 'px'; hud.style.height = H + 'px';
-  ar.width = Math.round(innerWidth * dpr); ar.height = Math.round(innerHeight * dpr);
+  adpr = Math.min(dpr, 2);   // AR-Ebene: 2× reicht für scharfe Linien und spart viel Füllrate
+  ar.width = Math.round(innerWidth * adpr); ar.height = Math.round(innerHeight * adpr);
   sizeEnh();
   const r = $('compass').getBoundingClientRect();
   tape.width = Math.round(r.width * dpr); tape.height = Math.round(r.height * dpr);
@@ -172,7 +176,7 @@ async function focusAt(xn, yn, state) {
   focus.state = ok ? state : 'DAUER-AF';
 }
 function updateFocus(now) {
-  if (!settings.focusTarget || !cam.track || cam.state !== 'live' || af.active || af.hold || !video.videoWidth) return;
+  if (!settings.focusTarget || !cam.track || cam.state !== 'live' || motionNow.on || af.active || af.hold || !video.videoWidth) return;
   if (focus.tap && now - focus.tap.t < TAP_HOLD) return;
   if (!target || target.lost) {
     if (focus.state !== 'AUTO' && now - focus.lastAt > 3000) { focus.lastAt = now; focus.tid = null; focusAt(0.5, 0.5, 'AUTO'); }
@@ -180,7 +184,8 @@ function updateFocus(now) {
   }
   const b = target.box, xn = (b.x + b.w / 2) / video.videoWidth, yn = (b.y + b.h * 0.3) / video.videoHeight; // Oberkörper/Gesicht
   const moved = Math.hypot(xn - focus.lastX, yn - focus.lastY) > 0.05;
-  if (focus.tid !== target.id || (moved && now - focus.lastAt > 600)) {
+  // Nicht zu oft: jeder neue Fokuspunkt lässt den Autofokus sichtbar nachregeln
+  if ((focus.tid !== target.id && now - focus.lastAt > 1200) || (moved && now - focus.lastAt > 2500)) {
     focus.lastAt = now; focus.tid = target.id;
     focusAt(xn, yn, 'ZIEL');
   }
@@ -213,8 +218,13 @@ function readResolution() {
 async function ensureResolution() {
   if (cam.state !== 'live' || !cam.track || rec.on || cam.resBusy) return '';
   readResolution();
-  const c = cam.caps || {}, r = agent.eco ? '1080' : settings.res;
-  if (r !== '4k' || !cam.w) return '';
+  const c = cam.caps || {}, r = wantedRes();
+  if (!cam.w) return '';
+  if (r !== '4k') {
+    const txt = `Kamera: ${cam.w}×${cam.h}, ${Math.round(cam.fps)} Bilder/s`;
+    if (!cam.fps || cam.resNoted) return '';
+    cam.resNoted = txt; return txt;
+  }
   const tw = Math.min((c.width && c.width.max) || 3840, 3840), th = Math.min((c.height && c.height.max) || 2160, 2160);
   if (cam.w * cam.h < tw * th * 0.9 && cam.resTries < 2) {
     cam.resTries++; cam.resBusy = true;
@@ -227,6 +237,33 @@ async function ensureResolution() {
   cam.resNoted = size;
   return Math.min(cam.w, cam.h) >= 2000 ? `Kamera liefert UHD (${size})` : `Kamera liefert ${size} – mehr gibt dieses Gerät nicht frei`;
 }
+// 'auto' = flüssig: Full HD (füllt einen Handy-Bildschirm), 720p nur, wenn die Kamera sonst nicht nachkommt
+const camAuto = { res: '1080', slow: 0 };
+function wantedRes() { const r = settings.res === 'auto' ? camAuto.res : settings.res; return agent.eco && r === '4k' ? '1080' : r; }
+
+// Echte Bildrate der Kamera: zählt die angezeigten Kamerabilder, auch wenn die Oberfläche beschäftigt ist
+function watchFps(track) {
+  cam.fps = 0; camAuto.slow = 0;
+  if (!video.requestVideoFrameCallback) return;
+  let n0 = null, t0 = 0;
+  const step = (now, m) => {
+    if (cam.track !== track) return;
+    if (n0 == null || now - t0 > 5000) { n0 = m.presentedFrames; t0 = now; }
+    else if (now - t0 >= 2000) {
+      cam.fps = (m.presentedFrames - n0) * 1000 / (now - t0); n0 = m.presentedFrames; t0 = now;
+      // Im Dunkeln belichtet die Kamera länger; dann hilft eine kleinere Auflösung nicht
+      const slow = settings.res === 'auto' && camAuto.res === '1080' && cam.fps < 20 && sharp.mean > 70 && !rec.on && !document.hidden;
+      camAuto.slow = slow ? camAuto.slow + 1 : 0;
+      if (camAuto.slow >= 4) {
+        camAuto.res = '720';
+        agent.note('info', `Kamera nur ${Math.round(cam.fps)} Bilder/s – 720p für flüssiges Bild`);
+        startCamera(); return;
+      }
+    }
+    video.requestVideoFrameCallback(step);
+  };
+  video.requestVideoFrameCallback(step);
+}
 async function startCamera() {
   if (cam.starting) return;
   if (!N.hasCamera()) { cam.state = 'noperm'; return; }
@@ -234,7 +271,7 @@ async function startCamera() {
   cam.starting = true;
   stopCamera();
   cam.state = 'start';
-  const r = agent.eco ? '1080' : settings.res;
+  const r = wantedRes();
   let stream = null;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: Object.assign({ facingMode: { ideal: 'environment' }, frameRate: { ideal: 30 } }, resConstraints(r)) });
@@ -267,6 +304,7 @@ async function startCamera() {
   cam.resTries = 0; cam.resNoted = '';
   readResolution();
   af.reset();
+  watchFps(cam.track);
   cam.lastFrameAt = performance.now();
   cam.starting = false;
   hideSplash();
@@ -281,7 +319,7 @@ async function initDetector(cpu, prefer) {
   det.interval = 1000 / settings.rate;
   if (det.status === 'AKTIV') {
     agent.note('ok', `KI-Erkennung bereit (${det.model}, ${det.delegate})`);
-    if (!species.cls && det.fileset) species.init(det.fileset, det.vision).then(() => { if (species.status === 'AKTIV') agent.note('ok', 'Tierart-Bestimmung bereit'); });
+    if (!species.cls) species.init(det.fileset, det.vision, det).then(() => { if (species.status === 'AKTIV') agent.note('ok', 'Tierart-Bestimmung bereit'); });
   }
 }
 // Mindest-Sicherheit je Gruppe: Personen/Tiere empfindlicher (der Tracker filtert Fehlalarme)
@@ -407,7 +445,10 @@ function refineSpecies(now) {
   const c = contacts.filter(t => groupOf(t.cls) === 'T' && now - (t.clsAt || 0) > 2500).sort((a, b) => (a.clsAt || 0) - (b.clsAt || 0))[0];
   if (!c) return;
   refineSpecies._t = now; c.clsAt = now;
-  const r = species.classify(video, c.box);
+  const res = species.classify(video, c.box);
+  if (res && res.then) res.then(r => applySpecies(c, r)); else applySpecies(c, res);
+}
+function applySpecies(c, r) {
   if (!r || !r.species) return;
   c.spVotes = c.spVotes || {};
   c.spVotes[r.species] = (c.spVotes[r.species] || 0) + r.score;
@@ -457,7 +498,7 @@ const isTacvis = () => settings.theme !== 'neon';
 
 function drawAR(now) {
   const k = S, c = actx, nx = isTacvis();
-  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.setTransform(adpr, 0, 0, adpr, 0, 0);
   c.clearRect(0, 0, innerWidth, innerHeight);
   if (!settings.overlay) return;
   const cx = innerWidth / 2, cy = innerHeight * 0.465;
@@ -468,7 +509,7 @@ function drawAR(now) {
   if (ns.orientAge >= 0) {
     const roll = rollDeg() * D2R;
     const pxPerRad = (innerHeight / 2) / Math.atan(f.tv);
-    const off = (ns.pitch || 0) * D2R * pxPerRad;
+    const off = pitchS * D2R * pxPerRad;
     c.save(); c.translate(cx, cy + off); c.rotate(roll);
     c.setLineDash([10 * k, 12 * k]); c.strokeStyle = nx ? NX.line + '.18)' : GA + '.28)'; c.lineWidth = (nx ? 1 : 1.5) * k;
     c.beginPath(); c.moveTo(-innerWidth, 0); c.lineTo(-150 * k, 0); c.moveTo(150 * k, 0); c.lineTo(innerWidth, 0); c.stroke();
@@ -514,13 +555,14 @@ function drawAR(now) {
   c.save();
   c.beginPath(); c.rect(0, 100 * k, innerWidth, innerHeight - 100 * k - 150 * k); c.clip();
   const m = vmap(), vis = tracker.visible(now);
-  const toS = (b) => ({ x: m.ox + b.x * m.s, y: m.oy + b.y * m.s, w: b.w * m.s, h: b.h * m.s });
+  // weich nachgeführte Anzeige-Box statt der im Erkennungstakt springenden Messung
+  const toS = (t) => { const b = t.rbox || t.box; return { x: m.ox + b.x * m.s, y: m.oy + b.y * m.s, w: b.w * m.s, h: b.h * m.s }; };
   c.textAlign = 'left'; c.textBaseline = 'alphabetic';
 
   // sonstige Objekte nur im SCAN-Tab
   if (tab === 'scan') for (const t of vis) {
     if (groupOf(t.cls) !== 'O') continue;
-    const r = toS(t.box);
+    const r = toS(t);
     brackets(c, r.x, r.y, r.w, r.h, Math.min(18 * k, r.w / 3), (nx ? 1 : 1.4) * k, nx ? NX.line + '.6)' : GA + '.8)');
     c.font = nx ? `500 ${12 * k}px ${NX.font}` : `600 ${14 * k}px Rajdhani`; c.fillStyle = nx ? NX.dim : GA + '.95)';
     c.fillText(`${label(t.cls)} ${t.dist ? '~' + t.dist.toFixed(0) + 'm' : ''}`, r.x + 2 * k, r.y - 7 * k);
@@ -533,7 +575,7 @@ function drawAR(now) {
   const placed = nx ? uiRects.slice() : [];
   const free = (x, y, w, h) => !placed.some(p => x < p.x + p.w && x + w > p.x && y < p.y + p.h && y + h > p.y);
   if (nx && target && (settings.focusTarget || enhOn)) {
-    const r = toS(target.box);
+    const r = toS(target);
     placed.push({ x: r.x + r.w / 2 - 70 * k, y: r.y + r.h + 8 * k, w: 140 * k, h: 16 * k });
   }
   // TACVIS: feiner Zielring in der Bildmitte (nur Optik)
@@ -552,7 +594,7 @@ function drawAR(now) {
     c.beginPath(); c.arc(mx, my, rr + 14 * k, -Math.PI * 0.14, Math.PI * 0.14); c.stroke();
   }
   for (const t of byDist) {
-    const g = groupOf(t.cls), r = toS(t.box), appr = t.move === 'NÄHERT SICH' && g !== 'F';
+    const g = groupOf(t.cls), r = toS(t), appr = t.move === 'NÄHERT SICH' && g !== 'F';
     const full = near4.has(t.id) || tab === 'scan';
     const l1 = dispLabel(t);
     const l2 = full ? `${t.dist ? (t.approx ? '~' : '') + t.dist.toFixed(1) + ' m' : '--'}${t.move && t.move !== 'QUERT' ? ' · ' + t.move : ''}` : '';
@@ -605,7 +647,7 @@ function drawAR(now) {
 
   // Fokuspunkt (nächster Kontakt) – zeigt nur, wo die Kamera scharfstellt
   if (target && (settings.focusTarget || enhOn)) {
-    const r = toS(target.box), ccx = r.x + r.w / 2, ccy = r.y + r.h * 0.3;
+    const r = toS(target), ccx = r.x + r.w / 2, ccy = r.y + r.h * 0.3;
     const fl = (focus.state === 'ZIEL' ? 'AF' : 'AF·AUTO') + (enhOn && settings.sharpen ? ' · SCHARF+' : '');
     if (nx) {
       // Fokus: Eckwinkel aussen, kleines Dreieck oben (anonym, nur Schärfepunkt)
@@ -1264,7 +1306,8 @@ document.querySelectorAll('[data-set]').forEach(el => el.addEventListener('chang
   let v = el.type === 'checkbox' ? el.checked : el.value;
   if (k === 'rate' || k === 'thresh') v = Number(v);
   settings[k] = v; save('tv.settings', settings);
-  if (k === 'res') startCamera();
+  if (k === 'sharpen' || k === 'res') { save('tv.enhOff', false); enhMax = 3840; sizeEnh(); }
+  if (k === 'res') { camAuto.res = '1080'; startCamera(); }
   if (k === 'detect') { if (v) initDetector(false); else { det.close(); target = null; } }
   if (k === 'model') { det.close(); initDetector(false); }
   if (k === 'rate') det.interval = 1000 / v;
@@ -1282,7 +1325,7 @@ function applyTheme() {
 
 function applyEco(on) {
   det.interval = 1000 / settings.rate * (on ? 3 : 1);
-  if (settings.res !== '1080') startCamera();
+  if (settings.res === '4k') startCamera();
 }
 
 // ------------------------------------------------------------------ Lebenszyklus
@@ -1302,16 +1345,33 @@ function hideSplash() { const s = $('splash'); if (s && !s.classList.contains('g
 
 // ------------------------------------------------------------------ Hauptschleife
 let lastState = 0, lastUi = 0, lastAgent = 0, lastTrackPull = 0, lastTape = 0;
+// Schwenkt der Nutzer gerade? Dann zählt nur ein flüssiges Bild: Das Kamerabild wird direkt vom System
+// angezeigt, ohne Nachschärfung, Schärfemessung und Fokus-Eingriffe. Erst im Stillstand wird wieder geschärft.
+const motionNow = { on: true, last: 0 };
+function updateMotion(now) {
+  const gyro = ns.gyroAge >= 0 && ns.gyroAge < 1000;
+  if (gyro ? (ns.gyroF != null ? ns.gyroF : ns.gyro) > (motionNow.on ? 0.1 : 0.16) : sharp.motion > 10) motionNow.last = now;
+  motionNow.on = now - motionNow.last < 700;
+  motionNow.gyro = gyro;
+}
 function frame(now) {
   requestAnimationFrame(frame);
+  frameDt = Math.min(100, Math.max(1, now - (lastFrameT || now - 16))); lastFrameT = now;
   if (now - lastState > 100) {
     lastState = now;
     ns = nativeState();
     if (ns.headMag != null && ns.orientAge >= 0) {
-      const hTrue = norm(ns.headMag + (settings.trueNorth ? (ns.decl || 0) : 0));
-      if (!headingInit) { heading = hTrue; headingInit = true; }
-      else { const d = ((hTrue - heading + 540) % 360) - 180; heading = norm(heading + d * 0.35); }
+      headTgt = norm(ns.headMag + (settings.trueNorth ? (ns.decl || 0) : 0));
+      if (!headingInit) { heading = headTgt; headingInit = true; pitchS = ns.pitch || 0; rollS = rollDeg(); }
     }
+    updateMotion(now);
+  }
+  // Sensorwerte kommen nur alle 100 ms: in jedem Bild weich nachführen (Kompass, Horizont)
+  if (headingInit) {
+    heading = norm(heading + (((headTgt - heading + 540) % 360) - 180) * (1 - Math.exp(-frameDt / 120)));
+    const sa = 1 - Math.exp(-frameDt / 90);
+    pitchS += ((ns.pitch || 0) - pitchS) * sa;
+    rollS += ((((rollDeg() - rollS) + 540) % 360) - 180) * sa;
   }
   filterPos();
   // Bild-Lebenszeichen
@@ -1327,20 +1387,23 @@ function frame(now) {
     if (r) { tracker.update(r.filter(d => d.score >= 0.15), now, minScore); updateTargets(now); refineSpecies(now); }
     else if (now - det.lastResultAt > 1500 && det.status === 'AKTIV') updateTargets(now);
   }
+  tracker.animate(now, frameDt);
   updateFocus(now);
-  if (cam.state === 'live' && sharp.measure(video, now, af.active ? 60 : 220) && af.tick(now)) agent.onRefocus();
+  if (motionNow.on && motionNow.gyro) { sharp.pause(); af.pause(now); }
+  else if (cam.state === 'live' && sharp.measure(video, now, af.active ? 60 : 220) && af.tick(now)) agent.onRefocus();
   // Optik-Aufbereitung (GPU): Ziel schärfen, Hintergrund abdunkeln
-  const wantEnh = (settings.sharpen || settings.dimBg) && cam.state === 'live' && enh && enh.ok && enhMax > 0;
+  const wantEnh = (settings.sharpen || settings.dimBg) && cam.state === 'live' && enh && enh.ok && enhMax > 0 && (settings.dimBg || !motionNow.on);
   if (wantEnh) {
     const rois = [];
     if (target) rois.push(target.box);
     for (const t of contacts) if (rois.length < 4 && (!target || t.id !== target.id) && groupOf(t.cls) !== 'F') rois.push(t.box);
-    if (newFrame || rois.length) enhOn = enh.render(video, rois, Object.assign(settings.sharpen ? sharp.boost() : { sharpIn: 0, sharpOut: 0 }, { dim: settings.dimBg ? 0.32 : 0 })) || (enhOn && !newFrame);
+    if (newFrame || !enhOn) enhOn = enh.render(video, rois, Object.assign(settings.sharpen ? sharp.boost() : { sharpIn: 0, sharpOut: 0 }, { dim: settings.dimBg ? 0.32 : 0 })) || (enhOn && !newFrame);
   } else enhOn = false;
   if (document.body.classList.contains('enh') !== enhOn) document.body.classList.toggle('enh', enhOn);
   if (now - (frame._tr || 0) > 500) { frame._tr = now; updateTrail(); }
-  drawAR(now);
-  if (now - lastTape > 33) { lastTape = now; drawTape(); setTxt($('headTxt'), `${pad(Math.round(norm(heading)) % 360, 3)}° ${isTacvis() ? ['N','NO','O','SO','S','SW','W','NW'][Math.round(norm(heading) / 45) % 8] : cardinal(heading)}`); }
+  // Schafft das Gerät keine 45 Bilder/s, wird die AR-Ebene nur in jedem zweiten Bild neu gezeichnet
+  if (perf.fps > 45 || (frame._odd = !frame._odd)) drawAR(now);
+  if (now - lastTape > (perf.fps > 45 ? 15 : 33)) { lastTape = now; drawTape(); setTxt($('headTxt'), `${pad(Math.round(norm(heading)) % 360, 3)}° ${isTacvis() ? ['N','NO','O','SO','S','SW','W','NW'][Math.round(norm(heading) / 45) % 8] : cardinal(heading)}`); }
   if (rec.on && rec.ctx) composite(rec.ctx, rec.canvas.width, rec.canvas.height, true);
   if (now - lastUi > 200) { lastUi = now; updateUi(now); }
   if (now - lastAgent > 1000) { lastAgent = now; try { agent.tick(); } catch (e) { console.error(e); } }
@@ -1373,4 +1436,4 @@ startCamera();
 if (settings.detect) initDetector(false);
 setTimeout(hideSplash, 3500);
 requestAnimationFrame(frame);
-window.__tv = () => ({ sharp: [sharp.state, sharp.score, +sharp.motion.toFixed(1)], edge: +sharp.edge.toFixed(3), cam: [cam.w, cam.h, cam.label], enhSize: [enhCv.width, enhCv.height], af: Object.assign({ active: af.active, hold: af.hold, tries: af.tries, focus: focus.state }, af.stats), trailN: trail.length, trailEnd: trail[trail.length - 1], trailStart: trail[0], pos: posNow(), mapC: miniMap.ok && miniMap.map.getCenter(), mapZ: miniMap.ok && miniMap.map.getZoom(), lage: lage.text, contacts: contacts.map(c => [groupOf(c.cls), dispLabel(c), c.dist && +c.dist.toFixed(1), c.move]), nearest: target && dispLabel(target), species: species.status, det: det.status, delegate: det.delegate, model: det.model, err: det.error, fps: det.fps, ms: det.avgMs, res: det.results.map(r => [r.cls, +r.score.toFixed(2), Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]) });
+window.__tv = () => ({ sharp: [sharp.state, sharp.score, +sharp.motion.toFixed(1)], edge: +sharp.edge.toFixed(3), cam: [cam.w, cam.h, cam.label], camFps: +(cam.fps || 0).toFixed(1), ui: +perf.fps.toFixed(1), moving: motionNow.on, enhOn, detMode: det.mode, detInt: det.interval, enhSize: [enhCv.width, enhCv.height], af: Object.assign({ active: af.active, hold: af.hold, tries: af.tries, focus: focus.state }, af.stats), trailN: trail.length, trailEnd: trail[trail.length - 1], trailStart: trail[0], pos: posNow(), mapC: miniMap.ok && miniMap.map.getCenter(), mapZ: miniMap.ok && miniMap.map.getZoom(), lage: lage.text, contacts: contacts.map(c => [groupOf(c.cls), dispLabel(c), c.dist && +c.dist.toFixed(1), c.move]), nearest: target && dispLabel(target), species: species.status, det: det.status, delegate: det.delegate, model: det.model, err: det.error, fps: det.fps, ms: det.avgMs, res: det.results.map(r => [r.cls, +r.score.toFixed(2), Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]) });

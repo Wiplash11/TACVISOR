@@ -124,14 +124,21 @@ export class FocusAgent {
     while (n < count) {
       await this._wait(30);
       if (id !== this.run || !this.io.track() || this.io.busy() || performance.now() - t0 > 1500) return null;
+      if (sh.moving) return null;
       if (sh.lastAt === last) continue;
       last = sh.lastAt;
-      if (sh.state === 'DUNKEL' || sh.moving) return null;
+      if (sh.state === 'DUNKEL') return null;
       sum += sh.value; n++;
     }
     return sum / n;
   }
   _wait(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+  /** Während eines Schwenks aufrufen: Linse in Ruhe lassen, Dauer-Autofokus arbeiten lassen. */
+  pause(now) {
+    if (this.hold) { this.hold = null; this._auto(this.io.sharp.point.x, this.io.sharp.point.y); }
+    this.nextAt = Math.max(this.nextAt, now + 900);
+  }
 
   /** Nach jeder Messung aufrufen. Liefert true, wenn der Agent gerade eingreift. */
   tick(now) {
@@ -146,6 +153,7 @@ export class FocusAgent {
       return false;
     }
     if (!sh.needsFocus || now - sh.blurSince < (sh.state === 'MISST' ? 1000 : 500) || now < this.nextAt) return false;
+    if (sh.state === 'MISST' && this.tries >= 2) return false;   // leere Fläche: nicht endlos nachstellen
     this.tries++;
     this.refocus({ fine: this.tries === 3 });   // zweimal Autofokus, dann ein eigener Suchlauf
     return true;

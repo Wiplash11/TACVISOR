@@ -55,6 +55,8 @@ public final class SensorHub implements LocationListener, SensorEventListener {
 
     private boolean sensorsOn = false;
     private boolean locationOn = false;
+    private boolean locationFine = false;      // mit genauer Freigabe gestartet
+    private long locationStartMs = 0;
 
     // Position
     private volatile Location last;
@@ -77,6 +79,7 @@ public final class SensorHub implements LocationListener, SensorEventListener {
     private volatile float upX = 0f, upY = 0f, upZ = 1f;
     private volatile int compassAcc = 0;
     private volatile long orientMs = 0;
+    private volatile float gyroFast = 0f;
     private volatile float gyro = 0f, linAcc = 0f;
     private volatile long gyroMs = 0;
     private volatile float pressureHpa = 0f;
@@ -143,7 +146,12 @@ public final class SensorHub implements LocationListener, SensorEventListener {
 
     @SuppressWarnings("MissingPermission")
     private void startLocation() {
-        if (locationOn || lm == null || !hasLocationPermission()) return;
+        if (lm == null || !hasLocationPermission()) return;
+        boolean fine = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if (locationOn) {
+            if (fine == locationFine) return;
+            stopLocation();                    // Freigabe wurde geändert (ungefähr ↔ genau)
+        }
         // GPS mit 2 Hz (hohe Genauigkeit), dazu Fused/Netz als schnelle Ergänzung
         requestProvider(LocationManager.GPS_PROVIDER, 500);
         if (Build.VERSION.SDK_INT >= 31) requestProvider(LocationManager.FUSED_PROVIDER, 1000);
@@ -151,18 +159,45 @@ public final class SensorHub implements LocationListener, SensorEventListener {
         try {
             lm.registerGnssStatusCallback(gnssCb, main);
         } catch (Exception e) { Log.w(TAG, "gnss", e); }
-        try {
-            Location l = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-            if (l == null) l = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-            if (l != null && last == null) last = l;
-        } catch (Exception ignored) { }
+        if (last == null) useLastKnown();
         locationOn = true;
+        locationFine = fine;
+        locationStartMs = SystemClock.elapsedRealtime();
+    }
+
+    /** Sofort etwas anzeigen: neueste bekannte Position, mit ihrem echten Alter. */
+    @SuppressWarnings("MissingPermission")
+    private void useLastKnown() {
+        Location best = null;
+        for (String p : lm.getAllProviders()) {
+            try {
+                Location l = lm.getLastKnownLocation(p);
+                if (l != null && (best == null || l.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos())) best = l;
+            } catch (Exception ignored) { }
+        }
+        if (best == null) return;
+        last = best;
+        lastFixMs = Math.max(1, best.getElapsedRealtimeNanos() / 1000000L);
+    }
+
+    private void stopLocation() {
+        try { lm.removeUpdates(this); } catch (Exception ignored) { }
+        try { lm.unregisterGnssStatusCallback(gnssCb); } catch (Exception ignored) { }
+        locationOn = false;
+    }
+
+    /** Ist die Standortfunktion des Handys eingeschaltet? */
+    public boolean isLocationEnabled() {
+        if (lm == null) return false;
+        if (Build.VERSION.SDK_INT >= 28) return lm.isLocationEnabled();
+        return lm.isProviderEnabled(LocationManager.GPS_PROVIDER) || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
     }
 
     @SuppressWarnings("MissingPermission")
     private void requestProvider(String provider, long intervalMs) {
         try {
-            if (!lm.getAllProviders().contains(provider) || !lm.isProviderEnabled(provider)) return;
+            // Auch bei ausgeschaltetem Standort anmelden: Sobald er eingeschaltet wird, kommen die Daten von selbst
+            if (!lm.getAllProviders().contains(provider)) return;
             if (Build.VERSION.SDK_INT >= 31) {
                 android.location.LocationRequest req = new android.location.LocationRequest.Builder(intervalMs)
                         .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
@@ -176,12 +211,16 @@ public final class SensorHub implements LocationListener, SensorEventListener {
         } catch (Exception e) { Log.w(TAG, "provider " + provider, e); }
     }
 
-    /** Vom Agenten aufgerufen, wenn der Fix verloren ging. */
+    /**
+     * Vom Agenten aufgerufen, wenn der Fix fehlt. Startet nur neu, wenn der Empfänger wirklich steht:
+     * Der erste Fix kann ohne Hilfsdaten Minuten dauern, und jeder Neustart beginnt die Suche von vorn.
+     */
     public void restartLocation() {
         main.post(() -> {
-            try { lm.removeUpdates(this); } catch (Exception ignored) { }
-            try { lm.unregisterGnssStatusCallback(gnssCb); } catch (Exception ignored) { }
-            locationOn = false;
+            long now = SystemClock.elapsedRealtime();
+            boolean searching = gnssMs > 0 && now - gnssMs < 15000;
+            if (locationOn && (!isLocationEnabled() || now - locationStartMs < (searching ? 300000 : 60000))) return;
+            stopLocation();
             gpsRestarts++;
             startLocation();
         });
@@ -279,6 +318,7 @@ public final class SensorHub implements LocationListener, SensorEventListener {
             case Sensor.TYPE_GYROSCOPE: {
                 float m = (float) Math.sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2]);
                 gyro = gyro * 0.85f + m * 0.15f;
+                gyroFast = gyroFast * 0.4f + m * 0.6f;   // reagiert sofort auf Schwenks
                 gyroMs = SystemClock.elapsedRealtime();
                 break;
             }
@@ -419,7 +459,7 @@ public final class SensorHub implements LocationListener, SensorEventListener {
         try {
             Location l = last;
             o.put("perm", hasLocationPermission());
-            o.put("gpsOn", lm != null && lm.isProviderEnabled(LocationManager.GPS_PROVIDER));
+            o.put("gpsOn", isLocationEnabled());
             if (l != null) {
                 o.put("lat", l.getLatitude());
                 o.put("lon", l.getLongitude());
@@ -447,6 +487,7 @@ public final class SensorHub implements LocationListener, SensorEventListener {
             o.put("compAcc", compassAcc);
             o.put("orientAge", orientMs == 0 ? -1 : now - orientMs);
             o.put("gyro", gyro);
+            o.put("gyroF", gyroFast);
             o.put("gyroAge", gyroMs == 0 ? -1 : now - gyroMs);
             o.put("lin", linAcc);
             o.put("hpa", pressureHpa);
