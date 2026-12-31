@@ -27,7 +27,7 @@ KI-Objekterkennung und einem internen KI-Agenten, der alle Systeme aktiv hält.
   als Name `.github/workflows/android.yml` eintippen und den Inhalt dieser Datei einfügen.
 
 **Schritt 3 – APK holen:** Der Build startet automatisch (Tab **Actions**, ca. 5 Min.).
-Danach rechts unter **Releases** → neuester „TacVisor Build“ → `TacVisor.apk` am Handy antippen und installieren
+Danach rechts unter **Releases** → neuestes Release (Latest) → `TacVisor.apk` am Handy antippen und installieren
 („Installation aus unbekannten Quellen“ erlauben). Beim ersten Start Kamera, Standort und Benachrichtigungen erlauben.
 
 Updates: Jede neue APK hat dieselbe Signatur und installiert sich über die alte. Neuer Build jederzeit:
